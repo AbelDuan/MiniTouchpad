@@ -2,6 +2,8 @@
 
 基于 [eosed/VirtualTouchpad](https://github.com/eosed/VirtualTouchpad) 方案的二次开发。保留原项目署名，在它的基础上重做了 UI 与手势体系。
 
+**仓库**：<https://github.com/AbelDuan/MiniTouchpad> ｜ **下载**：[Releases](https://github.com/AbelDuan/MiniTouchpad/releases)
+
 **版本：2.9.5（versionCode 33）· 已合并上游 v1.8.0**
 
 ## 相对原版的主要改动
