@@ -1,0 +1,240 @@
+package com.mitp.pad;
+
+import android.content.Context;
+import android.provider.Settings;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Root 增强层（可选）。
+ *
+ * 只做两件事，都通过 su 执行，失败一律静默 —— 无 Root 设备的全部功能都在
+ * 无障碍基础层里，这里只省去用户手动操作：
+ *  1. autoEnableAccessibility：写 Settings.Secure 把本服务的无障碍打开；
+ *  2. keepAlive：调低 oom_score_adj + 加 deviceidle 白名单，减少被系统杀掉。
+ *
+ * 探测纪律（旧版识别不到 KernelSU 的原因都在这三条）：
+ *  - 不能只试 PATH 里的 "su"：KernelSU 装在 /system/bin/su，Magisk 在 /debug_ramdisk/su，
+ *    老机型还有 /sbin/su。逐个绝对路径试，命中就记住。
+ *  - 不能无超时 waitFor：KernelSU 首次会弹授权框，阻塞会把主线程卡死（ANR），
+ *    看起来就是"没识别到"。每次探测最多等 6 秒。
+ *  - 探测必须在后台线程：UI 用 probeAsync，主线程只收结果。
+ */
+public final class RootBridge {
+
+    private static final String TAG = "MiniTouchpad.Root";
+
+    /** 探测回调（在后台线程回调，调用方自行切主线程）。 */
+    public interface ProbeCallback {
+        /** @param detail 命中时是 su 路径，失败时是原因摘要。 */
+        void onResult(boolean available, String detail);
+    }
+
+    /** 按优先级排列的 su 候选：KernelSU / Magisk / 传统 root 都覆盖。 */
+    private static final String[] CANDIDATES = {
+            "su",
+            "/system/bin/su",
+            "/debug_ramdisk/su",
+            "/data/adb/ksu/bin/su",
+            "/data/adb/magisk/su",
+            "/sbin/su",
+            "/su/bin/su",
+            "/system/xbin/su",
+            "/system_ext/bin/su",
+            "/product/bin/su",
+            "/vendor/bin/su",
+    };
+
+    private static final long PROBE_TIMEOUT_SEC = 10;
+    private static final long EXEC_TIMEOUT_SEC = 15;
+
+    private static volatile String suPath;
+    private static volatile Boolean cached;
+    private static volatile long cachedAt;
+    private static volatile String cachedDetail = "";
+    private static volatile boolean probing;
+
+    private RootBridge() {}
+
+    /** 已命中的 su 路径；未探测到为 null。 */
+    static String suPath() { return suPath; }
+
+    /** 最近一次探测的说明（su 路径或失败原因）。 */
+    static String lastDetail() { return cachedDetail; }
+
+    /** 后台线程探测（不阻塞 UI）。结果同时写入缓存。 */
+    static void probeAsync(ProbeCallback cb) {
+        if (probing) return;
+        probing = true;
+        new Thread(() -> {
+            boolean ok = probeNow();
+            probing = false;
+            if (cb != null) cb.onResult(ok, cachedDetail);
+        }, "root-probe").start();
+    }
+
+    /** 同步探测，带缓存（30 秒）。只允许在后台线程调用。 */
+    static boolean isAvailable() {
+        long now = System.currentTimeMillis();
+        Boolean c = cached;
+        if (c != null && now - cachedAt < 30000) return c;
+        return probeNow();
+    }
+
+    /** 强制重新探测（后台线程调用）。 */
+    static boolean checkAgain() {
+        cached = null;
+        return probeNow();
+    }
+
+    /** 真正的多路径探测。命中后记住 suPath。 */
+    private static synchronized boolean probeNow() {
+        // 已知路径先直接验证一次，命中就省掉全量扫描
+        if (suPath != null && trySu(suPath)) {
+            cached = true; cachedAt = System.currentTimeMillis();
+            cachedDetail = suPath;
+            return true;
+        }
+        Set<String> tried = new HashSet<>();
+        for (String cand : CANDIDATES) {
+            if (cand == null || cand.isEmpty() || !tried.add(cand)) continue;
+            if (trySu(cand)) {
+                suPath = cand;
+                cached = true;
+                cachedAt = System.currentTimeMillis();
+                cachedDetail = cand;
+                Log.i(TAG, "root ok via " + cand);
+                return true;
+            }
+        }
+        cached = false;
+        cachedAt = System.currentTimeMillis();
+        cachedDetail = "未找到可用的 su（KernelSU 需在管理器里给本应用授权）";
+        Log.w(TAG, "root probe failed: no usable su in candidates");
+        return false;
+    }
+
+    /** 跑一次 `su -c id -u`，超时即放弃。 */
+    private static boolean trySu(String path) {
+        Process p = null;
+        try {
+            p = new ProcessBuilder(path, "-c", "id -u").redirectErrorStream(true).start();
+            if (!p.waitFor(PROBE_TIMEOUT_SEC, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                Log.w(TAG, "try " + path + " -> timeout");
+                return false;
+            }
+            String out = readAll(p).trim();
+            int code = p.exitValue();
+            // 有的实现会在前面打一行提示，取最后一行判断
+            String last = out.isEmpty() ? "" : out.substring(out.lastIndexOf('\n') + 1).trim();
+            boolean ok = "0".equals(last) || "0".equals(out);
+            if (!ok) Log.w(TAG, "try " + path + " rc=" + code + " out=[" + out + "]");
+            return ok;
+        } catch (Throwable t) {
+            Log.w(TAG, "try " + path + " ex=" + t);
+            return false;
+        } finally {
+            if (p != null) p.destroy();
+        }
+    }
+
+    /**
+     * App 是否已持有 WRITE_SECURE_SETTINGS。
+     *
+     * 这是本机（越狱版 KernelSU）唯一可靠的“自动开无障碍”通道：
+     * 该环境里 /system/bin/su 的 SELinux 标签是 `?`，普通 App 域执行直接 EACCES，
+     * dsh-go 那类能用的都是自带 native 提权库走内核通道。所以这里改成：
+     * 由 root/adb 一次性 `pm grant` 授予该权限，之后 App 自己读写 settings，不再需要 su。
+     */
+    static boolean canWriteSecure(Context c) {
+        return c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    /**
+     * 自动开启无障碍服务。
+     * 优先用 WRITE_SECURE_SETTINGS 直接写（无需 root）；没这个权限才退回 su。
+     */
+    static boolean autoEnableAccessibility(Context c) {
+        String me = c.getPackageName() + "/" + PadAccessibilityService.class.getName();
+        String cur = Settings.Secure.getString(c.getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        String next;
+        if (cur == null || cur.isEmpty()) {
+            next = me;
+        } else if (cur.contains(me)) {
+            next = cur; // 已在列表里，保留其它服务
+        } else {
+            next = cur + ":" + me;
+        }
+
+        if (canWriteSecure(c)) {
+            try {
+                Settings.Secure.putString(c.getContentResolver(),
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, next);
+                Settings.Secure.putString(c.getContentResolver(),
+                        Settings.Secure.ACCESSIBILITY_ENABLED, "1");
+                Log.i(TAG, "a11y enabled via WRITE_SECURE_SETTINGS");
+                return true;
+            } catch (Throwable t) {
+                Log.w(TAG, "direct settings write failed: " + t);
+            }
+        }
+        boolean ok = exec("settings put secure enabled_accessibility_services '" + next + "'"
+                + " && settings put secure accessibility_enabled 1");
+        Log.i(TAG, "a11y enabled via su: " + ok);
+        return ok;
+    }
+
+    /** 有 su 时给自己补授 WRITE_SECURE_SETTINGS，之后就无需 root。 */
+    static boolean grantSelf(Context c) {
+        return exec("pm grant " + c.getPackageName()
+                + " android.permission.WRITE_SECURE_SETTINGS");
+    }
+
+    /** 保活：oom_score_adj 调到 -800，加 deviceidle 白名单。 */
+    static boolean keepAlive(Context c) {
+        int pid = android.os.Process.myPid();
+        String pkg = c.getPackageName();
+        return exec("echo -800 > /proc/" + pid + "/oom_score_adj 2>/dev/null; "
+                + "cmd deviceidle whitelist +" + pkg + " >/dev/null 2>&1; true");
+    }
+
+    /** 在 Root shell 里执行；返回是否成功。 */
+    private static boolean exec(String cmd) {
+        if (suPath == null && !isAvailable()) return false;
+        String su = suPath;
+        if (su == null) return false;
+        Process p = null;
+        try {
+            p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
+            if (!p.waitFor(EXEC_TIMEOUT_SEC, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return false;
+            }
+            int code = p.exitValue();
+            if (code != 0) Log.w(TAG, "exec rc=" + code + " cmd=" + cmd);
+            return code == 0;
+        } catch (Throwable t) {
+            Log.w(TAG, "exec failed: " + t);
+            return false;
+        } finally {
+            if (p != null) p.destroy();
+        }
+    }
+
+    private static String readAll(Process p) {
+        StringBuilder out = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"))) {
+            String line;
+            while ((line = br.readLine()) != null) out.append(line).append('\n');
+        } catch (Throwable ignored) { }
+        return out.toString();
+    }
+}

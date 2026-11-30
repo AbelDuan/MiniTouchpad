@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        列出已安装应用（「不显示摇杆的应用」名单）需要它。Android 11 起应用默认只看得到自己，
+        不声明这个权限 getInstalledApplications() 只会返回本进程；MIUI / 澎湃还会额外弹一次
+        「获取应用列表」的隐私授权。
+    -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <!-- 只在「检查上游版本」里访问 GitHub Releases API，别处不发任何网络请求。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!--
+        用 Root / adb 一次性授予后，App 无需 su 即可自己读写无障碍开关
+        （settings put secure enabled_accessibility_services）。
+        本机 KernelSU 不给第三方 App 可执行的 su，走这条权限通道才可靠。
+    -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+
+    <!-- 保活：本机无可用 su 时，退化为让用户把本应用加入电池优化白名单 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <application
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
+        android:allowBackup="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!--
+                控制中心磁贴长按默认跳「应用信息」页，用户还得再点一层才进得来。
+                声明这个 action 后，长按直接落到本应用（AOSP 与澎湃都按此约定）。
+            -->
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <activity
+            android:name=".ToggleActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:noHistory="true"
+            android:excludeFromRecents="true">
+            <!-- 供侧边栏 / 快捷方式用 URL 方式接入：mitp://toggle -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mitp" android:host="toggle" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".ToggleReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.mitp.pad.TOGGLE" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".PadAccessibilityService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/pad_service_config" />
+        </service>
+
+        <!--
+            注意 action 名是 action.QS_TILE —— action 与 QS_TILE 之间有一个点。
+            之前写成 actionQS_TILE，系统完全不认，磁贴根本不会注册，
+            所以「控制中心里找不到开关」是这里的问题，不是 ROM 的锅。
+        -->
+        <service
+            android:name=".PadTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_pad"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
