@@ -18,7 +18,9 @@ keystore.properties
 *.jpg
 *.webp
 *.py
-*.sh
+# 构建脚本要进仓库（build.sh 是唯一的构建入口）；只忽略临时脚本
+scratch*.sh
+tmp*.sh
 __pycache__/
 shots/
 variants/
