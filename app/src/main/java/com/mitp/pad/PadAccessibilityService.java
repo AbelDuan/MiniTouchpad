@@ -1223,6 +1223,8 @@ public class PadAccessibilityService extends AccessibilityService {
 
     private void collapsedDragStart() {
         collapsedDragBaseY = padLp != null ? padLp.y : 0;
+        // 收起图标进入可拖动状态时，给与摇杆长按解锁一致的 45ms 明确反馈。
+        dragReadyHaptic();
     }
 
     /** 上下拖动只移动当前收起窗口和代理；展开目标仍使用原来的 padRestoreY。 */
@@ -1819,6 +1821,20 @@ public class PadAccessibilityService extends AccessibilityService {
             } else {
                 v.vibrate(android.os.VibrationEffect.createOneShot(
                         12, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+            }
+        } catch (Exception ignored) { }
+    }
+
+    /** 进入可拖动状态时的反馈，和 PadView 长按解锁的 45ms 振动保持一致。 */
+    private void dragReadyHaptic() {
+        try {
+            android.os.Vibrator v = (android.os.Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (v == null || !v.hasVibrator()) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                v.vibrate(android.os.VibrationEffect.createOneShot(45,
+                        android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+            } else {
+                v.vibrate(45);
             }
         } catch (Exception ignored) { }
     }
