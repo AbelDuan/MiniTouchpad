@@ -1,6 +1,7 @@
 package com.mitp.pad;
 
 import android.content.Context;
+import android.content.ComponentName;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -192,6 +193,31 @@ public final class RootBridge {
         return ok;
     }
 
+    /** 无障碍服务是否已在系统启用列表里（和 App 的 PadPrefs.enabled 独立）。 */
+    static boolean isAccessibilityEnabled(Context c) {
+        String flat = Settings.Secure.getString(c.getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        if (flat == null || flat.isEmpty()) return false;
+        ComponentName me = new ComponentName(c, PadAccessibilityService.class);
+        for (String item : flat.split(":")) {
+            ComponentName cn = ComponentName.unflattenFromString(item.trim());
+            if (me.equals(cn)) return true;
+        }
+        return flat.contains(c.getPackageName() + "/" + PadAccessibilityService.class.getName());
+    }
+
+    /**
+     * 无障碍保活：发现系统启用列表丢了就补回，再把自己的进程优先级和电池策略抬高。
+     * 由服务每 120 秒、任务卡片被划掉、开机广播三条路径调用。
+     */
+    static boolean ensureAccessibilityAndKeepAlive(Context c) {
+        boolean a11y = isAccessibilityEnabled(c);
+        if (!a11y && PadPrefs.rootAutoA11y(c)) a11y = autoEnableAccessibility(c);
+        if (!a11y) return false;
+        if (!PadPrefs.rootKeepAlive(c)) return true;
+        return keepAlive(c);
+    }
+
     /** 有 su 时给自己补授 WRITE_SECURE_SETTINGS，之后就无需 root。 */
     static boolean grantSelf(Context c) {
         return exec("pm grant " + c.getPackageName()
@@ -202,8 +228,14 @@ public final class RootBridge {
     static boolean keepAlive(Context c) {
         int pid = android.os.Process.myPid();
         String pkg = c.getPackageName();
-        return exec("echo -800 > /proc/" + pid + "/oom_score_adj 2>/dev/null; "
-                + "cmd deviceidle whitelist +" + pkg + " >/dev/null 2>&1; true");
+        // 不把失败藏起来：最后用一次真实状态查询作为返回码，便于设置页和日志判断是否生效。
+        return exec("echo -1000 > /proc/" + pid + "/oom_score_adj 2>/dev/null; "
+                + "dumpsys deviceidle whitelist +" + pkg + " >/dev/null 2>&1; "
+                + "cmd appops set " + pkg + " RUN_IN_BACKGROUND allow >/dev/null 2>&1; "
+                + "cmd appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1; "
+                + "cmd appops set " + pkg + " START_FOREGROUND allow >/dev/null 2>&1; "
+                + "cmd power set-standby-bucket " + pkg + " active >/dev/null 2>&1; "
+                + "cmd deviceidle whitelist | grep -q '" + pkg + "'");
     }
 
     /** 在 Root shell 里执行；返回是否成功。 */

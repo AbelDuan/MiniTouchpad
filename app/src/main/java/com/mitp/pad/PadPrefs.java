@@ -3,7 +3,9 @@ package com.mitp.pad;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -42,8 +44,39 @@ public final class PadPrefs {
     }
 
     // ------------------------------------------------------------------ 基础
-    public static boolean enabled(Context c) { return sp(c).getBoolean("enabled", true); }
-    public static void setEnabled(Context c, boolean v) { put(c, "enabled", v); }
+    private static final String ENABLED_OUTER = "enabled_outer";
+    private static final String ENABLED_INNER = "enabled_inner";
+
+    /**
+     * 内、外屏各记一份开关状态，完全独立；不再用“仅在展开大屏显示”这种一刀切的开关。
+     * 升级时从旧的单一 enabled 值各复制一份，之后每次只改当前屏幕那一份。
+     */
+    private static void migratePanelEnabled(Context c) {
+        SharedPreferences s = sp(c);
+        if (!s.contains(ENABLED_OUTER) && !s.contains(ENABLED_INNER)) {
+            if (s.contains("enabled")) {
+                // 旧版单开关升级：保持旧值，不在升级时改变用户状态。
+                boolean old = s.getBoolean("enabled", true);
+                s.edit().putBoolean(ENABLED_OUTER, old)
+                        .putBoolean(ENABLED_INNER, old).commit();
+            } else {
+                // 全新安装的默认：外屏关、内屏开（与 3.2.2 定稿配置一致）。
+                s.edit().putBoolean(ENABLED_OUTER, false)
+                        .putBoolean(ENABLED_INNER, true).commit();
+            }
+        }
+    }
+    private static String enabledKey(Context c) {
+        return ScreenProfile.key(c).startsWith("inner") ? ENABLED_INNER : ENABLED_OUTER;
+    }
+    public static boolean enabled(Context c) {
+        migratePanelEnabled(c);
+        return sp(c).getBoolean(enabledKey(c), false);
+    }
+    public static void setEnabled(Context c, boolean v) {
+        migratePanelEnabled(c);
+        put(c, enabledKey(c), v);
+    }
 
     /** 光标相对手指倍率，1.0 + progress/100*3。 */
     public static float speed(Context c) { return 1f + speedProgress(c) / 100f * 3f; }
@@ -51,30 +84,133 @@ public final class PadPrefs {
     public static void setSpeedProgress(Context c, int v) { put(c, "speed", v); }
 
     /** 触控板直径 dp。 */
-    public static int sizeDp(Context c) { return sp(c).getInt("size", 148); }
+    public static int sizeDp(Context c) { return sp(c).getInt("size", 193); }
     public static void setSizeDp(Context c, int v) { put(c, "size", v); }
 
     /** 不透明度 20~95。 */
-    public static int alphaPercent(Context c) { return sp(c).getInt("alpha", 72); }
+    public static int alphaPercent(Context c) {
+        return Math.max(10, Math.min(100, sp(c).getInt("alpha", 20)));
+    }
     public static void setAlphaPercent(Context c, int v) { put(c, "alpha", v); }
 
     /**
      * 质感 / 外观风格。MIUIX 四档：
      * 0 玻璃（默认） 1 拟物凹陷 2 哑光深灰 3 极简线性
      */
-    public static int style(Context c) { return sp(c).getInt("style", 0); }
+    /** 0 = 立体中心小摇杆，1 = 透明按钮，2 = 立体双环。 */
+    public static int style(Context c) {
+        return Math.max(0, Math.min(2, sp(c).getInt("style", 0)));
+    }
     public static void setStyle(Context c, int v) { put(c, "style", v); }
 
-    public static int edgeRevealPercent(Context c) { return sp(c).getInt("edge_reveal", 22); }
+    public static int edgeRevealPercent(Context c) { return sp(c).getInt("edge_reveal", 19); }
     public static void setEdgeRevealPercent(Context c, int v) { put(c, "edge_reveal", v); }
-
-    public static boolean unfoldedOnly(Context c) { return sp(c).getBoolean("unfolded_only", true); }
-    public static void setUnfoldedOnly(Context c, boolean v) { put(c, "unfolded_only", v); }
 
     public static int padX(Context c) { return sp(c).getInt("pad_x", Integer.MIN_VALUE); }
     public static int padY(Context c) { return sp(c).getInt("pad_y", Integer.MIN_VALUE); }
     public static void setPadPos(Context c, int x, int y) {
         sp(c).edit().putInt("pad_x", x).putInt("pad_y", y).apply();
+    }
+
+    // ------------------------------------------------- 多屏位置记忆 / 临时位置
+    /** 本次唤出后用户手动拖到的位置；完全隐藏或切换屏幕状态后失效。 */
+    public static boolean hasTempPosition(Context c) {
+        return sp(c).getBoolean("temp_pos", false);
+    }
+    public static void setTempPosition(Context c, int x, int y) {
+        sp(c).edit().putInt("pad_x", x).putInt("pad_y", y)
+                .putBoolean("temp_pos", true).commit();
+    }
+    public static void clearTempPosition(Context c) {
+        sp(c).edit().remove("temp_pos").remove("pad_x").remove("pad_y").commit();
+    }
+    /** 程序按档案/默认位置放置，不当作“用户临时拖动”。 */
+    public static void setRuntimePlacement(Context c, int x, int y) {
+        sp(c).edit().putInt("pad_x", x).putInt("pad_y", y)
+                .putBoolean("temp_pos", false).commit();
+    }
+
+    private static String pk(String profile, String suffix) {
+        return "pos_" + profile + "_" + suffix;
+    }
+    public static boolean hasProfilePosition(Context c, String profile) {
+        return !Float.isNaN(sp(c).getFloat(pk(profile, "xf"), Float.NaN))
+                || DEFAULT_PROFILE_POS.containsKey(profile);
+    }
+    public static float profileXf(Context c, String profile) {
+        float v = sp(c).getFloat(pk(profile, "xf"), Float.NaN);
+        if (!Float.isNaN(v)) return v;
+        float[] d = DEFAULT_PROFILE_POS.get(profile);
+        return d == null ? Float.NaN : d[0];
+    }
+    public static float profileYf(Context c, String profile) {
+        float v = sp(c).getFloat(pk(profile, "yf"), Float.NaN);
+        if (!Float.isNaN(v)) return v;
+        float[] d = DEFAULT_PROFILE_POS.get(profile);
+        return d == null ? Float.NaN : d[1];
+    }
+    public static void setProfilePosition(Context c, String profile, float xf, float yf) {
+        sp(c).edit().putFloat(pk(profile, "xf"), clamp01(xf))
+                .putFloat(pk(profile, "yf"), clamp01(yf)).commit();
+    }
+    public static void clearProfilePosition(Context c, String profile) {
+        sp(c).edit().remove(pk(profile, "xf")).remove(pk(profile, "yf"))
+                .remove(pk(profile, "px")).remove(pk(profile, "py")).commit();
+    }
+    // 录制页会同时写入绝对屏幕中心（像素）。服务优先使用像素值，避免再做任何
+    // 归一化换算或缩放；旧的 xf/yf 仅作为历史数据兼容读取。
+    public static boolean hasProfilePixel(Context c, String profile) {
+        return sp(c).contains(pk(profile, "px")) && sp(c).contains(pk(profile, "py"));
+    }
+    public static int profilePixelX(Context c, String profile) {
+        return sp(c).getInt(pk(profile, "px"), 0);
+    }
+    public static int profilePixelY(Context c, String profile) {
+        return sp(c).getInt(pk(profile, "py"), 0);
+    }
+    public static void setProfilePixel(Context c, String profile, int x, int y) {
+        sp(c).edit().putInt(pk(profile, "px"), x).putInt(pk(profile, "py"), y).commit();
+    }
+    private static float clamp01(float v) {
+        return Math.max(0.05f, Math.min(0.95f, v));
+    }
+
+    /**
+     * 3.2.2 定稿的八个位置档案（归一化中心坐标）。
+     * 新安装没有录制值时使用这些默认值；首次放置或打开录制页会按当前屏幕换算成像素。
+     * 顺序与 ScreenProfile 的四状态 × 左右两侧一致。
+     */
+    private static final Map<String, float[]> DEFAULT_PROFILE_POS = new LinkedHashMap<>();
+    static {
+        DEFAULT_PROFILE_POS.put("outer_portrait_left", new float[]{0.22945206f, 0.62792057f});
+        DEFAULT_PROFILE_POS.put("outer_portrait_right", new float[]{0.7628425f, 0.62091124f});
+        DEFAULT_PROFILE_POS.put("outer_landscape_left", new float[]{0.14626168f, 0.5145206f});
+        DEFAULT_PROFILE_POS.put("outer_landscape_right", new float[]{0.8449766f, 0.5504795f});
+        DEFAULT_PROFILE_POS.put("inner_portrait_left", new float[]{0.2111244f, 0.6912013f});
+        DEFAULT_PROFILE_POS.put("inner_portrait_right", new float[]{0.81758374f, 0.6878172f});
+        DEFAULT_PROFILE_POS.put("inner_landscape_left", new float[]{0.14340098f, 0.60466504f});
+        DEFAULT_PROFILE_POS.put("inner_landscape_right", new float[]{0.8625212f, 0.61064595f});
+    }
+
+    /** 上次 attach 时的屏幕状态；用来判断“内外屏/横竖屏切换”并清掉临时位置。 */
+    public static String lastProfile(Context c) {
+        return sp(c).getString("last_profile", "");
+    }
+    public static void setLastProfile(Context c, String profile) {
+        put(c, "last_profile", profile == null ? "" : profile);
+    }
+
+    /** HyperEdge 手势来源侧；决定“同侧再触发=关闭”，与录像位置本身是哪一侧解耦。 */
+    public static String lastControlSide(Context c) {
+        return sp(c).getString("last_control_side", "");
+    }
+    public static void setLastControlSide(Context c, String side) {
+        put(c, "last_control_side", side == null ? "" : side);
+    }
+
+    /** 完全隐藏时清掉临时位置；靠边/闲置收起不会调用这里。触发侧记忆保留，供磁贴继续使用。 */
+    public static void clearTemporaryState(Context c) {
+        sp(c).edit().remove("temp_pos").remove("pad_x").remove("pad_y").commit();
     }
 
     public static boolean excludeRecents(Context c) { return sp(c).getBoolean("exclude_recents", true); }
@@ -90,7 +226,7 @@ public final class PadPrefs {
     // 以下两项对齐上游 v1.8.0 的语义：autoCollapse 控制「闲下来要不要收」，
     // collapseSeconds 是收起的等待时长。
     /** 闲置多久自动收起/隐藏，单位秒（3 ~ 60）。 */
-    public static int collapseSeconds(Context c) { return sp(c).getInt("collapse_sec", 12); }
+    public static int collapseSeconds(Context c) { return sp(c).getInt("collapse_sec", 10); }
     public static void setCollapseSeconds(Context c, int v) { put(c, "collapse_sec", v); }
 
     // ------------------------------------------- 长按唤醒（evdev 旁路，不拦截触摸）
@@ -107,15 +243,17 @@ public final class PadPrefs {
     public static void setEvdevSlopDp(Context c, int v) { put(c, "evdev_slop", v); }
 
     /** 光标灵敏度：手指移动 1dp，光标移动多少 dp（乘 10 存整数）。 */
-    public static int cursorSpeedPct(Context c) { return sp(c).getInt("cursor_speed", 100); }
+    public static int cursorSpeedPct(Context c) { return sp(c).getInt("cursor_speed", 250); }
     public static void setCursorSpeedPct(Context c, int v) { put(c, "cursor_speed", v); }
 
     /** 外圈环透明度（百分比），与内圈摇杆帽分开调。 */
-    public static int ringAlphaPercent(Context c) { return sp(c).getInt("ring_alpha", 100); }
+    public static int ringAlphaPercent(Context c) {
+        return Math.max(10, Math.min(100, sp(c).getInt("ring_alpha", 100)));
+    }
     public static void setRingAlphaPercent(Context c, int v) { put(c, "ring_alpha", v); }
 
     /** 长按外圈多久解锁「拖动整块板」ms。 */
-    public static int padDragUnlockMs(Context c) { return sp(c).getInt("drag_unlock", 2000); }
+    public static int padDragUnlockMs(Context c) { return sp(c).getInt("drag_unlock", 1960); }
     public static void setPadDragUnlockMs(Context c, int v) { put(c, "drag_unlock", v); }
 
     /** 光标死区 dp：小于它的抖动直接忽略（默认 2dp，0 关闭过滤）。 */
@@ -131,33 +269,134 @@ public final class PadPrefs {
      * 长按判定时长 ms。滑块范围 250~650，舒适区 320~450。
      * 原写死 420ms，这里交给用户。
      */
-    public static int longPressMs(Context c) { return sp(c).getInt("long_ms", 380); }
+    public static int longPressMs(Context c) { return sp(c).getInt("long_ms", 420); }
     public static void setLongPressMs(Context c, int v) { put(c, "long_ms", v); }
 
-    /** 瞬间滑动最小位移 dp。 */
-    public static int flickDistDp(Context c) { return sp(c).getInt("flick_dp", 36); }
-    public static void setFlickDistDp(Context c, int v) { put(c, "flick_dp", v); }
+    /** 按住拖动使用 root 直连注入（上游同款）。关掉后走无障碍按住手势。 */
+    public static boolean pressDrag(Context c) {
+        return sp(c).getBoolean("press_drag", true);
+    }
+    public static void setPressDrag(Context c, boolean v) { put(c, "press_drag", v); }
 
-    /** 瞬间滑动最小松手速度 dp/s。 */
-    public static int flickVelDp(Context c) { return sp(c).getInt("flick_vel", 820); }
-    public static void setFlickVelDp(Context c, int v) { put(c, "flick_vel", v); }
+    /** 点击后短时间内再次按住，直接以按下状态开始，可接着拖选。 */
+    public static boolean tapDrag(Context c) {
+        return sp(c).getBoolean("tap_drag", true);
+    }
+    public static void setTapDrag(Context c, boolean v) { put(c, "tap_drag", v); }
+
+    /** 直连注入移动帧率。 */
+    public static int injectHz(Context c) {
+        return Math.max(30, Math.min(240, sp(c).getInt("inject_hz", 120)));
+    }
+    public static void setInjectHz(Context c, int v) {
+        put(c, "inject_hz", Math.max(30, Math.min(240, v)));
+    }
 
     /**
-     * 快速滑动期间冻结光标：判定为翻页手势时不推光标、也不弹回，
-     * 光标就停在原位（旧做法是跟随后复位，看起来乱跳）。
+     * 按住拖动的位移效率（相对正常移光标）。100 = 与正常移动同速；
+     * 服务端同时乘上正常光标的灵敏度，保证长按拖动不会只有普通移动一半速度。
      */
-    public static boolean flickFreezeCursor(Context c) {
-        return sp(c).getBoolean("flick_freeze", true);
+    public static int holdDragSpeedPct(Context c) {
+        return Math.max(40, Math.min(300, sp(c).getInt("hold_drag_pct", 100)));
     }
-    public static void setFlickFreezeCursor(Context c, boolean v) { put(c, "flick_freeze", v); }
+    public static void setHoldDragSpeedPct(Context c, int v) {
+        put(c, "hold_drag_pct", Math.max(40, Math.min(300, v)));
+    }
+
+    /** 瞬间滑动最小位移 dp。 */
+    public static int flickDistDp(Context c) { return sp(c).getInt("flick_dp", 40); }
+    public static void setFlickDistDp(Context c, int v) { put(c, "flick_dp", v); }
+
+    /** 左右快速滑动单独用更短的最小距离；上下仍沿用 flickDistDp。 */
+    public static int flickDistHorizontalDp(Context c) {
+        return sp(c).getInt("flick_dp_h", 30);
+    }
+    public static void setFlickDistHorizontalDp(Context c, int v) {
+        put(c, "flick_dp_h", v);
+    }
+
+    /** 瞬间滑动最小松手速度 dp/s。 */
+    public static int flickVelDp(Context c) { return sp(c).getInt("flick_vel", 824); }
+    public static void setFlickVelDp(Context c, int v) { put(c, "flick_vel", v); }
+
+    // ------------------------------------------------------------ 快速滑动
+    /** 快速滑动总开关。关掉后快速手势按普通移光标处理。 */
+    public static boolean quickSwipeEnabled(Context c) {
+        return sp(c).getBoolean("quick_swipe_on", true);
+    }
+    public static void setQuickSwipeEnabled(Context c, boolean v) { put(c, "quick_swipe_on", v); }
+
+    /** 快速滑动注入的滑动距离，单位 dp。 */
+    public static int quickSwipeDistanceDp(Context c) {
+        return sp(c).getInt("quick_swipe_distance", 181);
+    }
+    public static void setQuickSwipeDistanceDp(Context c, int v) {
+        put(c, "quick_swipe_distance", Math.max(40, Math.min(520, v)));
+    }
+
+    /**
+     * 触发力度 1~10。数值越大，注入手势持续时间越短（等效滑动速度越大）。
+     * 不参与位移计算，方便用户把“滑多远”和“甩多快”分开调。
+     */
+    public static int quickSwipeStrength(Context c) {
+        return Math.max(1, Math.min(10, sp(c).getInt("quick_swipe_strength", 6)));
+    }
+    public static void setQuickSwipeStrength(Context c, int v) {
+        put(c, "quick_swipe_strength", Math.max(1, Math.min(10, v)));
+    }
+
+    /**
+     * 快速滑动结束后光标停在哪里：
+     * false = 回到触发起始点（旧版行为），true = 停在动作终点。
+     */
+    public static boolean quickSwipeCursorAtEnd(Context c) {
+        return sp(c).getBoolean("quick_swipe_at_end", false);
+    }
+    public static void setQuickSwipeCursorAtEnd(Context c, boolean v) {
+        put(c, "quick_swipe_at_end", v);
+    }
+
+    // --------------------------------------------------------- 应用名单模式
+    /**
+     * 应用名单默认是黑名单（名单里的应用隐藏）；打开后变为白名单
+     * （只有名单里的应用显示）。名单内容仍保存在 hiddenApps 里，兼容旧配置。
+     */
+    public static boolean appListWhitelist(Context c) {
+        return sp(c).getBoolean("app_list_whitelist", false);
+    }
+    public static void setAppListWhitelist(Context c, boolean v) {
+        put(c, "app_list_whitelist", v);
+    }
+
+    // -------------------------------------------------- 侧边手势控制的待处理请求
+    /**
+     * HyperEdge 在无障碍服务还没连接时发来控制请求，先把“下次显示到哪”记下来，
+     * 等服务连接/窗口重建时应用，避免开关状态改了但触控板出现在旧位置。
+     */
+    public static boolean hasPendingShow(Context c) { return sp(c).getBoolean("pending_show", false); }
+    public static String pendingSide(Context c) { return sp(c).getString("pending_side", ""); }
+    public static float pendingX(Context c) { return sp(c).getFloat("pending_x", Float.NaN); }
+    public static float pendingY(Context c) { return sp(c).getFloat("pending_y", Float.NaN); }
+    public static float pendingYFraction(Context c) { return sp(c).getFloat("pending_yf", Float.NaN); }
+    public static void setPendingShow(Context c, String side, float x, float y, float yf) {
+        sp(c).edit().putBoolean("pending_show", true)
+                .putString("pending_side", side == null ? "" : side)
+                .putFloat("pending_x", x).putFloat("pending_y", y).putFloat("pending_yf", yf)
+                .commit();
+    }
+    public static void clearPendingShow(Context c) {
+        sp(c).edit().remove("pending_show").remove("pending_side")
+                .remove("pending_x").remove("pending_y").remove("pending_yf").commit();
+    }
 
     // ------------------------------------------------------- 界面分类自动隐藏
     /**
      * 位掩码，哪些场景自动隐藏触控板：
      * bit0 锁屏  bit1 输入法  bit2 通知栏/控制中心  bit3 全屏视频  bit4 游戏  bit5 指定应用名单
-     * 默认除「游戏」外全开（游戏识别不可靠，用户可自行打开或加名单）。
+     * 位0锁屏、位1输入法、位2通知栏、位3全屏、位4游戏、位5应用名单。
+     * 3.2.2 默认 57：锁屏、全屏、游戏、应用名单开启；输入法与通知栏不隐藏。
      */
-    public static int hideScenes(Context c) { return sp(c).getInt("hide_scenes", 0b10_1111); }
+    public static int hideScenes(Context c) { return sp(c).getInt("hide_scenes", 57); }
     public static void setHideScenes(Context c, int mask) { put(c, "hide_scenes", mask); }
     public static boolean hideScene(Context c, int bit) { return (hideScenes(c) & (1 << bit)) != 0; }
 
@@ -177,7 +416,7 @@ public final class PadPrefs {
 
     // ----------------------------------------------------------- Root 增强层
     /** Root 增强总开关（无 Root 时显示不可用）。 */
-    public static boolean rootEnabled(Context c) { return sp(c).getBoolean("root_on", false); }
+    public static boolean rootEnabled(Context c) { return sp(c).getBoolean("root_on", true); }
     public static void setRootEnabled(Context c, boolean v) { put(c, "root_on", v); }
 
     /** 用 Root 自动写入无障碍设置，免除手动去系统设置里打开。 */

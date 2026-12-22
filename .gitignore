@@ -26,3 +26,6 @@ shots/
 variants/
 *.txt
 fs.html
+
+# 分包校验文件
+*.idsig

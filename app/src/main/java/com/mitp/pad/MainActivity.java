@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -31,15 +32,23 @@ public class MainActivity extends Activity {
     private boolean rootReady;
     /** Root 总开关的 Switch 引用，探测成功后程序化拨开。 */
     private android.widget.Switch swRoot;
+    private android.widget.Switch swMaster;
+    private boolean suppressMasterToggle;
     /** 程序化 setChecked 时抑制回调，避免递归触发。 */
     private boolean suppressRootToggle;
-    private static final String[] STYLES = {"玻璃 · 通透", "拟物 · 内凹", "哑光 · 深灰", "极简 · 线性"};
+    private static final String[] STYLE_LABELS = {
+            "立体 · 中心小摇杆", "透明按钮", "立体 · 双环"
+    };
+    private View styleRow;
+    private TextView tvPosSummary;
+    private ScrollView scrollRoot;
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
 
         ScrollView scroll = new ScrollView(this);
+        scrollRoot = scroll;
         scroll.setBackgroundColor(Ui.BG);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -78,145 +87,19 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         root.addView(hero, hp);
 
-        // ---------- Root 增强（置顶：有 Root 就能直接开无障碍，不用跳系统设置） ----------
+        addServiceCard(root);
+        addGestureCard(root);
+        addAppearanceCard(root);
+        addPositionCard(root);
+        addSceneCard(root);
         root.addView(buildRootCard());
-
-        // ---------- 无障碍权限 ----------
-        LinearLayout c0 = Ui.card(this);
-        c0.addView(Ui.section(this, "服务状态"));
-        c0.addView(Ui.clickRow(this, "无障碍服务（必须开启）",
-                "悬浮板绘制 + 注入点击都依赖它", () ->
-                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
-        c0.addView(Ui.switchRow(this, "总开关", null, PadPrefs.enabled(this), v -> {
-            PadPrefs.setEnabled(this, v);
-            PadAccessibilityService.applyEnabled(this);
-            if (v && !PadAccessibilityService.serviceEnabled(this)) promptA11y();
-            refresh();
-        }));
-        root.addView(c0);
-
-        // ---------- 唤出方式（磁贴 / 侧边栏） ----------
-        LinearLayout c1 = Ui.card(this);
-        c1.addView(Ui.section(this, "唤出 · 磁贴与侧边栏"));
-        c1.addView(Ui.note(this,
-                "只保留快捷开关，不再占用任何屏幕手势。"));
-        c1.addView(Ui.clickRow(this, "下拉通知栏磁贴",
-                "编辑控制中心 → 找到「迷你触控板」加为磁贴", this::showTileHelp));
-        c1.addView(Ui.clickRow(this, "加到 HyperDock 侧边栏",
-                "快捷方式里选本应用磁贴，或「快捷功能」选活动方式", this::showSidebarHelp));
-        root.addView(c1);
-
-        // ---------- 长按唤出（当前系统不可用，说明原因） ----------
-        LinearLayout cEv = Ui.card(this);
-        cEv.addView(Ui.section(this, "长按唤出 · 现状"));
-        cEv.addView(Ui.note(this,
-                "已尝试并排除的三条路：\n"
-                        + "1) 透明覆盖层——会吃掉底部与右边缘触摸，系统手势失效；\n"
-                        + "2) 无障碍 FLAG_SEND_MOTION_EVENTS——系统会把触摸独占给服务，全屏应用点不动；\n"
-                        + "3) 直接读 /dev/input（evdev）——被 Android 的 devices cgroup 拦住，"
-                        + "普通应用域不允许访问 c:13:*，chmod 与 SELinux 策略都绕不过。\n\n"
-                        + "所以长按唤出暂不可用，唤出仍走磁贴 / 侧边栏。"));
-        root.addView(cEv);
-
-        // ---------- 瞬间滑动（重点） ----------
-        LinearLayout c3 = Ui.card(this);
-        c3.addView(Ui.section(this, "瞬间滑动 · 光标复位"));
-        c3.addView(Ui.seekRow(this, "光标灵敏度", "%", 50, 400,
-                PadPrefs.cursorSpeedPct(this),
-                v -> PadPrefs.setCursorSpeedPct(this, v)));
-        c3.addView(Ui.seekRow(this, "抖动抑制", "档", 0, 8, PadPrefs.cursorDeadzoneDp(this),
-                v -> PadPrefs.setCursorDeadzoneDp(this, v)));
-        c3.addView(Ui.seekRow(this, "甩动最小位移", "dp", 20, 80, PadPrefs.flickDistDp(this),
-                v -> PadPrefs.setFlickDistDp(this, v)));
-        c3.addView(Ui.seekRow(this, "甩动最小速度", "dp/s", 400, 1600, PadPrefs.flickVelDp(this),
-                v -> PadPrefs.setFlickVelDp(this, v)));
-        c3.addView(Ui.switchRow(this, "快速滑动时光标不动",
-                "翻页手势期间光标停在原位，不跟随不弹回", PadPrefs.flickFreezeCursor(this),
-                v -> PadPrefs.setFlickFreezeCursor(this, v)));
-        c3.addView(Ui.note(this,
-                "在板上快速一甩＝在光标处注入同向翻页/滚动。判定成甩动的瞬间光标就冻结在原地，不会跟着甩过去。"));
-        root.addView(c3);
-
-        // ---------- 长按 / 闲置 ----------
-        LinearLayout c4 = Ui.card(this);
-        c4.addView(Ui.section(this, "长按 · 闲置隐藏"));
-        c4.addView(Ui.seekRow(this, "长按判定时长", "ms", 250, 650, PadPrefs.longPressMs(this),
-                v -> PadPrefs.setLongPressMs(this, v)));
-        c4.addView(Ui.note(this, "舒适区间 320–450ms；默认 380ms。按住中心不动到时长的松手＝长按。"));
-        c4.addView(Ui.seekRow(this, "长按外圈解锁拖动", "ms", 500, 4000,
-                PadPrefs.padDragUnlockMs(this),
-                v -> PadPrefs.setPadDragUnlockMs(this, v)));
-        c4.addView(Ui.switchRow(this, "闲置自动收起",
-                "关掉后触控板一直停在原位", PadPrefs.autoCollapse(this), v -> {
-                    PadPrefs.setAutoCollapse(this, v);
-                    if (!v) PadAccessibilityService.expandPad(this);
-                    PadAccessibilityService.applyEnabled(this);
-                }));
-        c4.addView(Ui.seekRow(this, "收起等待时长", "s", 3, 60,
-                PadPrefs.collapseSeconds(this),
-                v -> PadPrefs.setCollapseSeconds(this, v),
-                v -> PadAccessibilityService.applyEnabled(this)));
-        root.addView(c4);
-
-        // ---------- 外观 ----------
-        LinearLayout c5 = Ui.card(this);
-        c5.addView(Ui.section(this, "外观 · 质感"));
-        c5.addView(Ui.seekRow(this, "悬浮板尺寸", "dp", 100, 240, PadPrefs.sizeDp(this),
-                v -> PadPrefs.setSizeDp(this, v),
-                v -> PadAccessibilityService.applyEnabled(this)));
-        c5.addView(Ui.seekRow(this, "外圈边缘透明度（0=不可见）", "%", 0, 100,
-                PadPrefs.ringAlphaPercent(this),
-                v -> { PadPrefs.setRingAlphaPercent(this, v);
-                       PadAccessibilityService.refreshAppearance(this); }));
-        c5.addView(Ui.seekRow(this, "内圈摇杆透明度", "%", 20, 95, PadPrefs.alphaPercent(this),
-                v -> { PadPrefs.setAlphaPercent(this, v); PadAccessibilityService.refreshAppearance(this); }));
-        final int[] styleHolder = {PadPrefs.style(this)};
-        c5.addView(Ui.seekRow(this, "质感风格", "", 0, 3, styleHolder[0],
-                v -> { PadPrefs.setStyle(this, v); PadAccessibilityService.refreshAppearance(this); }));
-        c5.addView(Ui.note(this, "收起时在原位缩小（不贴屏幕边缘，避免挡住系统侧滑手势）。"));
-        c5.addView(Ui.switchRow(this, "仅在展开大屏显示",
-                "折叠合起时自动隐藏", PadPrefs.unfoldedOnly(this),
-                v -> { PadPrefs.setUnfoldedOnly(this, v); PadAccessibilityService.applyEnabled(this); }));
-        root.addView(c5);
-
-        // ---------- 场景自动隐藏 ----------
-        LinearLayout c6 = Ui.card(this);
-        c6.addView(Ui.section(this, "分场景自动隐藏"));
-        c6.addView(Ui.switchRow(this, "锁屏 / 熄屏", null, PadPrefs.hideScene(this, 0),
-                v -> setScene(0, v)));
-        c6.addView(Ui.switchRow(this, "输入法弹出", null, PadPrefs.hideScene(this, 1),
-                v -> setScene(1, v)));
-        c6.addView(Ui.switchRow(this, "通知栏 / 控制中心", null, PadPrefs.hideScene(this, 2),
-                v -> setScene(2, v)));
-        c6.addView(Ui.switchRow(this, "全屏视频", null, PadPrefs.hideScene(this, 3),
-                v -> setScene(3, v)));
-        c6.addView(Ui.switchRow(this, "游戏全屏", null, PadPrefs.hideScene(this, 4),
-                v -> setScene(4, v)));
-        c6.addView(Ui.clickRow(this, "指定应用里自动隐藏",
-                "按包名区分哪些界面隐藏", this::chooseHiddenApps));
-        root.addView(c6);
-
-        // ---------- 其他 ----------
-        LinearLayout c7 = Ui.card(this);
-        c7.addView(Ui.section(this, "其他"));
-        c7.addView(Ui.clickRow(this, "打开应用信息", "锁后台 / 省电策略设为无限制",
-                () -> {
-                    try {
-                        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:" + getPackageName())));
-                    } catch (Exception e) { toast("请到系统设置里手动找到本应用"); }
-                }));
-        c7.addView(Ui.clickRow(this, "运行日志", "反馈问题用", this::showLog));
-        c7.addView(Ui.clickRow(this, "检查上游版本",
-                "查询 eosed/VirtualTouchpad 的最新 Release", this::checkUpstream));
-        c7.addView(Ui.clickRow(this, "GitHub 原项目", "eosed/VirtualTouchpad", () -> {
-            try { startActivity(new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://github.com/eosed/VirtualTouchpad"))); }
-            catch (Exception e) { toast("https://github.com/eosed/VirtualTouchpad"); }
-        }));
-        root.addView(c7);
+        addOtherCard(root);
 
         refresh();
+        if (b != null) {
+            final int restoreY = b.getInt("main_scroll_y", 0);
+            scroll.post(() -> scroll.scrollTo(0, restoreY));
+        }
         // 先探测 Root：已授权就后台直接启用无障碍，不用跳系统设置、也不弹引导；
         // 探测失败才走手动引导。
         startRootProbe();
@@ -271,12 +154,280 @@ public class MainActivity extends Activity {
         v.requestApplyInsets();
     }
 
+    // ----------------------------------------------------------------- 分类设置卡
+
+    private TextView subHeader(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextColor(0xFF4B5563);
+        t.setTextSize(12);
+        t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
+        t.setPadding((int) dp(4), (int) dp(14), 0, (int) dp(2));
+        return t;
+    }
+
+    private static void setRowSubtitle(View row, String text) {
+        if (!(row instanceof LinearLayout)) return;
+        View texts = ((LinearLayout) row).getChildAt(0);
+        if (!(texts instanceof LinearLayout)) return;
+        View sub = ((LinearLayout) texts).getChildAt(1);
+        if (sub instanceof TextView) ((TextView) sub).setText(text);
+    }
+
+    /** 1 · 开关与服务。 */
+    private void addServiceCard(LinearLayout root) {
+        LinearLayout c = Ui.card(this);
+        c.addView(Ui.section(this, "1 · 开关与服务"));
+        c.addView(Ui.clickRow(this, "无障碍服务（必须开启）",
+                "悬浮板绘制、点击注入、场景隐藏判断都依赖它", () ->
+                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+        swMaster = Ui.switchRowInto(this, c, "当前屏幕总开关",
+                "内/外屏各记一份，互不影响；关闭会清掉本屏临时位置",
+                PadPrefs.enabled(this), v -> {
+                    if (suppressMasterToggle) return;
+                    PadPrefs.setEnabled(this, v);
+                    PadAccessibilityService.applyEnabled(this);
+                    if (v && !PadAccessibilityService.serviceEnabled(this)) promptA11y();
+                    refresh();
+                });
+        c.addView(Ui.clickRow(this, "控制中心磁贴",
+                "编辑控制中心 → 添加「迷你触控板」", this::showTileHelp));
+        c.addView(Ui.clickRow(this, "HyperEdge 侧边动作",
+                "动作列表选「虚拟触控板」；同侧开关、异侧归位", this::showHyperEdgeHelp));
+        c.addView(Ui.note(this, "唤出只走磁贴、HyperEdge 动作和快捷方式，不占用系统边缘热区。"
+                + "内屏和外屏的开关完全独立，折叠/展开后自动套用对应那一块屏的状态。"));
+        root.addView(c);
+    }
+
+    /** 2 · 移动、快速滑动、按住与闲置。 */
+    private void addGestureCard(LinearLayout root) {
+        LinearLayout c = Ui.card(this);
+        c.addView(Ui.section(this, "2 · 移动、快速滑动与按住"));
+
+        c.addView(subHeader("光标移动"));
+        c.addView(Ui.seekRow(this, "光标灵敏度", "%", 50, 400,
+                PadPrefs.cursorSpeedPct(this),
+                v -> PadPrefs.setCursorSpeedPct(this, v)));
+        c.addView(Ui.seekRow(this, "抖动抑制", "档", 0, 8, PadPrefs.cursorDeadzoneDp(this),
+                v -> PadPrefs.setCursorDeadzoneDp(this, v)));
+
+        c.addView(subHeader("快速滑动（8 方向）"));
+        c.addView(Ui.switchRow(this, "启用快速滑动",
+                "严格判定：最终位移 + 松手速度 + 平均速度同时达标",
+                PadPrefs.quickSwipeEnabled(this),
+                v -> PadPrefs.setQuickSwipeEnabled(this, v)));
+        c.addView(Ui.seekRow(this, "左右最小距离", "dp", 20, 80,
+                PadPrefs.flickDistHorizontalDp(this),
+                v -> PadPrefs.setFlickDistHorizontalDp(this, v)));
+        c.addView(Ui.seekRow(this, "上下最小距离", "dp", 30, 80,
+                PadPrefs.flickDistDp(this), v -> PadPrefs.setFlickDistDp(this, v)));
+        c.addView(Ui.seekRow(this, "最小速度", "dp/s", 600, 2000,
+                PadPrefs.flickVelDp(this), v -> PadPrefs.setFlickVelDp(this, v)));
+        c.addView(Ui.seekRow(this, "注入滑动距离", "dp", 40, 520,
+                PadPrefs.quickSwipeDistanceDp(this),
+                v -> PadPrefs.setQuickSwipeDistanceDp(this, v)));
+        c.addView(Ui.seekRow(this, "触发力度", "级", 1, 10,
+                PadPrefs.quickSwipeStrength(this),
+                v -> PadPrefs.setQuickSwipeStrength(this, v)));
+        c.addView(Ui.switchRow(this, "快速滑动后光标停在动作终点",
+                "关=回到触发起始位置；开=停在注入滑动终点",
+                PadPrefs.quickSwipeCursorAtEnd(this),
+                v -> PadPrefs.setQuickSwipeCursorAtEnd(this, v)));
+        c.addView(Ui.note(this, "左右滑动用更短的判定距离；上下、斜向按主轴取对应距离。"
+                + "动作始终从触发起始时的光标位置开始。"));
+
+        c.addView(subHeader("按住 / 长按 / 文字选择"));
+        c.addView(Ui.switchRow(this, "Root 直连按住拖动",
+                "上游 v2.0.0 同款；没有 Root 时自动退回无障碍按住",
+                PadPrefs.pressDrag(this), v -> {
+                    PadPrefs.setPressDrag(this, v);
+                    if (v) InjectorClient.ensure(this);
+                    else {
+                        PadAccessibilityService.releasePressNow(this);
+                        InjectorClient.close();
+                    }
+                }));
+        c.addView(Ui.switchRow(this, "点击后立即按住拖动",
+                "点击后在很短时间内再次按住，可直接拖选文字，模拟鼠标点击后拖选",
+                PadPrefs.tapDrag(this), v -> PadPrefs.setTapDrag(this, v)));
+        c.addView(Ui.seekRow(this, "按住拖动效率", "%", 40, 300,
+                PadPrefs.holdDragSpeedPct(this), v -> PadPrefs.setHoldDragSpeedPct(this, v)));
+        c.addView(Ui.seekRow(this, "外圈挪板解锁", "ms", 1000, 5000,
+                PadPrefs.padDragUnlockMs(this),
+                v -> PadPrefs.setPadDragUnlockMs(this, v)));
+        c.addView(Ui.note(this, "按住约 0.2 秒后直接在光标处按下，之后移动就是系统原生拖拽，"
+                + "松手才抬起。移动/点击/按住/拖选只认中间摇杆的实际范围；"
+                + "透明过渡区不触发。外圈仍保留长按挪板功能，不变。"));
+
+        c.addView(subHeader("闲置贴边"));
+        c.addView(Ui.switchRow(this, "闲置自动贴边",
+                "关闭后触控板一直停在原位", PadPrefs.autoCollapse(this), v -> {
+                    PadPrefs.setAutoCollapse(this, v);
+                    if (!v) PadAccessibilityService.expandPad(this);
+                    PadAccessibilityService.applyEnabled(this);
+                }));
+        c.addView(Ui.seekRow(this, "贴边等待时长", "s", 3, 60,
+                PadPrefs.collapseSeconds(this),
+                v -> PadPrefs.setCollapseSeconds(this, v),
+                v -> PadAccessibilityService.applyEnabled(this)));
+        c.addView(Ui.seekRow(this, "贴边后露出比例", "%", 10, 100,
+                PadPrefs.edgeRevealPercent(this),
+                v -> { PadPrefs.setEdgeRevealPercent(this, v);
+                       PadAccessibilityService.previewEdgeReveal(this); }));
+        c.addView(Ui.note(this, "闲置后贴到最近的左右边缘，只露出设定比例的可见圆；"
+                + "点一下立即展开，回到贴边前的位置与透明度。"));
+        root.addView(c);
+    }
+
+    /** 3 · 外观。 */
+    private void addAppearanceCard(LinearLayout root) {
+        LinearLayout c = Ui.card(this);
+        c.addView(Ui.section(this, "3 · 外观"));
+        styleRow = Ui.clickRow(this, "外观样式", STYLE_LABELS[PadPrefs.style(this)],
+                this::chooseStyle);
+        c.addView(styleRow);
+        c.addView(Ui.seekRow(this, "悬浮板尺寸", "dp", 100, 240,
+                PadPrefs.sizeDp(this), v -> PadPrefs.setSizeDp(this, v),
+                v -> PadAccessibilityService.applyEnabled(this)));
+        c.addView(Ui.seekRow(this, "透明度", "%", 10, 100,
+                PadPrefs.alphaPercent(this),
+                v -> { PadPrefs.setAlphaPercent(this, v);
+                       PadAccessibilityService.refreshAppearance(this); }));
+        c.addView(Ui.seekRow(this, "外环透明度（立体双环）", "%", 10, 100,
+                PadPrefs.ringAlphaPercent(this),
+                v -> { PadPrefs.setRingAlphaPercent(this, v);
+                       PadAccessibilityService.refreshAppearance(this); }));
+        c.addView(Ui.note(this, "透明按钮是一整个圆的透明按钮，边缘只有一点阴影；"
+                + "立体双环的内圈已放大，外圈只是窄边；中心小摇杆是默认形态。"));
+        c.addView(Ui.note(this, "闲置贴边的位置、露出比例在「2 · 移动…」卡片里设置；"
+                + "贴边不算完全隐藏，不会清掉临时位置。"));
+        root.addView(c);
+    }
+
+    /** 4 · 位置记忆。 */
+    private void addPositionCard(LinearLayout root) {
+        LinearLayout c = Ui.card(this);
+        c.addView(Ui.section(this, "4 · 位置记忆（屏幕状态 × 左右侧）"));
+        tvPosSummary = new TextView(this);
+        tvPosSummary.setTextColor(Ui.TEXT);
+        tvPosSummary.setTextSize(13);
+        tvPosSummary.setLineSpacing(0, 1.35f);
+        tvPosSummary.setPadding((int) dp(4), (int) dp(8), (int) dp(4), (int) dp(8));
+        c.addView(tvPosSummary);
+        c.addView(Ui.clickRow(this, "打开位置录制（演示界面）",
+                "在一个可拖动的屏幕预览里分别保存左侧 / 右侧位置", () -> {
+                    startActivity(new Intent(this, PositionRecordActivity.class));
+                }));
+        c.addView(Ui.note(this, "位置按 4 个屏幕状态 × 左右手分开录制，共 8 份。"
+                + "在演示页选择左侧/右侧位置槽，拖动圆点松手即自动保存；"
+                + "演示屏固定不滚动，翻转或折叠会自动切到新布局。"
+                + "未录制时左侧默认宽 20%、右侧默认宽 80%、高 72%。"));
+        c.addView(Ui.note(this, "只显示中心摇杆时，透明外圈窗口可以伸出屏幕边缘，"
+                + "摇杆本身保持完整可见；双环或透明按钮仍会把整圆限制在屏内。"));
+        c.addView(Ui.note(this, "手动拖动只临时生效，不改录制值；完全隐藏、换屏或换方向后，"
+                + "回到对应状态、对应侧的录制位置。HyperEdge 从哪一侧唤醒就用哪一侧的位置。"));
+        refreshPositionSummary();
+        root.addView(c);
+    }
+
+    private void refreshPositionSummary() {
+        if (tvPosSummary == null) return;
+        StringBuilder sb = new StringBuilder();
+        String cur = ScreenProfile.key(this);
+        int recorded = 0;
+        for (String p : ScreenProfile.ALL) for (String s : ScreenProfile.SIDES) {
+            if (PadPrefs.hasProfilePosition(this, ScreenProfile.withSide(p, s))) recorded++;
+        }
+        sb.append("已录制 ").append(recorded).append("/8 份 · 当前：")
+                .append(ScreenProfile.label(cur)).append('\n');
+        for (String p : ScreenProfile.ALL) {
+            boolean l = PadPrefs.hasProfilePosition(this, ScreenProfile.withSide(p, "left"));
+            boolean r = PadPrefs.hasProfilePosition(this, ScreenProfile.withSide(p, "right"));
+            sb.append("· ").append(ScreenProfile.label(p)).append("：左 ")
+                    .append(l ? "✓" : "–").append("  右 ").append(r ? "✓" : "–");
+            sb.append('\n');
+        }
+        tvPosSummary.setText(sb.toString().trim());
+    }
+
+    private void chooseStyle() {
+        int sel = PadPrefs.style(this);
+        new AlertDialog.Builder(this)
+                .setTitle("外观样式")
+                .setSingleChoiceItems(STYLE_LABELS, sel, (d, w) -> {
+                    PadPrefs.setStyle(this, w);
+                    PadAccessibilityService.refreshAppearance(this);
+                    setRowSubtitle(styleRow, STYLE_LABELS[w]);
+                    d.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 5 · 场景与名单。 */
+    private void addSceneCard(LinearLayout root) {
+        LinearLayout c = Ui.card(this);
+        c.addView(Ui.section(this, "5 · 场景与名单"));
+        c.addView(Ui.switchRow(this, "锁屏 / 熄屏", null, PadPrefs.hideScene(this, 0),
+                v -> setScene(0, v)));
+        c.addView(Ui.switchRow(this, "输入法弹出时隐藏",
+                "关闭时会在重叠时自动上移到键盘上方 8dp；本来在上方则不跳动", PadPrefs.hideScene(this, 1),
+                v -> setScene(1, v)));
+        c.addView(Ui.switchRow(this, "通知栏 / 控制中心", null, PadPrefs.hideScene(this, 2),
+                v -> setScene(2, v)));
+        c.addView(Ui.switchRow(this, "全屏视频", null, PadPrefs.hideScene(this, 3),
+                v -> setScene(3, v)));
+        c.addView(Ui.switchRow(this, "游戏全屏", null, PadPrefs.hideScene(this, 4),
+                v -> setScene(4, v)));
+        c.addView(Ui.clickRow(this, "应用名单（黑名单 / 白名单）",
+                "搜索 · 系统应用筛选 · 只列有界面应用", this::chooseHiddenApps));
+        root.addView(c);
+    }
+
+    /** 6 · 其他。 */
+    private void addOtherCard(LinearLayout root) {
+        LinearLayout c = Ui.card(this);
+        c.addView(Ui.section(this, "7 · 其他"));
+        c.addView(Ui.clickRow(this, "打开应用信息", "锁后台 / 省电策略设为无限制", () -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) { toast("请到系统设置里手动找到本应用"); }
+        }));
+        c.addView(Ui.clickRow(this, "运行日志", "反馈问题用", this::showLog));
+        c.addView(Ui.clickRow(this, "检查上游版本",
+                "查询 eosed/VirtualTouchpad 的最新 Release", this::checkUpstream));
+        c.addView(Ui.clickRow(this, "关于与开源声明",
+                "版本 v" + AppInfo.versionName(this) + " · 署名 · 许可证全文",
+                () -> startActivity(new Intent(this, AboutActivity.class))));
+        TextView foot = new TextView(this);
+        foot.setText("迷你触控板 v" + AppInfo.versionName(this)
+                + " · 基于 eosed/VirtualTouchpad");
+        foot.setTextColor(Ui.SUB);
+        foot.setTextSize(12);
+        foot.setGravity(Gravity.CENTER);
+        foot.setPadding(0, (int) dp(10), 0, (int) dp(4));
+        c.addView(foot);
+        root.addView(c);
+    }
+
+    private void showHyperEdgeHelp() {
+        new AlertDialog.Builder(this)
+                .setTitle("HyperEdge 侧边调用")
+                .setMessage("在 HyperEdge 的动作列表里把任意侧边滑动动作选为「虚拟触控板」。\n\n"
+                        + "同一个手势：关着会按当前屏幕状态录制的位置打开；开着且同侧再滑会关闭；"
+                        + "从另一侧滑会回到当前状态录制位置并切换触发侧。\n\n"
+                        + "位置由「位置记忆」卡片录制；拖动只临时生效，完全隐藏后回到录制位置。")
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
     // -------------------------------------------------------------------- Root
 
     /** 置顶的 Root 卡片：状态 + 重新检测 + 总开关 + 一键启用无障碍 + 保活。 */
     private LinearLayout buildRootCard() {
         LinearLayout c = Ui.card(this);
-        c.addView(Ui.section(this, "Root 增强"));
+        c.addView(Ui.section(this, "6 · Root 与保活"));
 
         tvRoot = new TextView(this);
         tvRoot.setTextSize(13);
@@ -312,7 +463,8 @@ public class MainActivity extends Activity {
                     if (v) requestBatteryWhitelist();
                 }));
         c.addView(Ui.note(this,
-                "没有 Root 也能用：下面的无障碍方案功能完整，只是需要手动开一次无障碍服务。"));
+                "没有 Root 也能用：普通模式下无障碍功能完整，只是需要手动开一次无障碍服务。"
+                + "按住拖动直连注入需要 KernelSU 超级用户里勾选本应用；未授权时自动退回无障碍长按。"));
         return c;
     }
 
@@ -323,6 +475,7 @@ public class MainActivity extends Activity {
             boolean ok = canSec || suOk;
             rootReady = ok;
             refreshRootUi(canSec, suOk, detail);
+            if (suOk && PadPrefs.pressDrag(this)) InjectorClient.ensure(this);
             if (ok) {
                 // 首次检测到 Root：自动打开增强总开关，让用户进页面即用，
                 // 不用先去拨开关、也不用跳系统设置。只做一次。
@@ -331,8 +484,10 @@ public class MainActivity extends Activity {
                     PadPrefs.setRootEnabled(this, true);
                 }
                 setRootSwitchQuietly(PadPrefs.rootEnabled(this));
-                if (PadPrefs.rootEnabled(this) && PadPrefs.rootAutoA11y(this)
-                        && !PadAccessibilityService.serviceEnabled(this)) {
+                if (PadPrefs.rootEnabled(this)
+                        && ((PadPrefs.rootAutoA11y(this)
+                        && !PadAccessibilityService.serviceEnabled(this))
+                        || PadPrefs.rootKeepAlive(this))) {
                     applyRootEnable();
                 }
             } else {
@@ -352,8 +507,11 @@ public class MainActivity extends Activity {
             boolean ok = canSec || suOk;
             rootReady = ok;
             refreshRootUi(canSec, suOk, detail);
-            if (ok && PadPrefs.rootEnabled(this) && PadPrefs.rootAutoA11y(this)
-                    && !PadAccessibilityService.serviceEnabled(this)) {
+            if (suOk && PadPrefs.pressDrag(this)) InjectorClient.ensure(this);
+            if (ok && PadPrefs.rootEnabled(this)
+                    && ((PadPrefs.rootAutoA11y(this)
+                    && !PadAccessibilityService.serviceEnabled(this))
+                    || PadPrefs.rootKeepAlive(this))) {
                 applyRootEnable();
             }
         }));
@@ -413,6 +571,13 @@ public class MainActivity extends Activity {
         suppressRootToggle = false;
     }
 
+    private void setMasterQuietly(boolean on) {
+        if (swMaster == null || swMaster.isChecked() == on) return;
+        suppressMasterToggle = true;
+        swMaster.setChecked(on);
+        suppressMasterToggle = false;
+    }
+
     private void refreshRootUi(boolean canSec, boolean suOk, String detail) {
         if (tvRoot == null) return;
         if (canSec) {
@@ -438,14 +603,17 @@ public class MainActivity extends Activity {
             tvRoot.setText("正在通过 Root 启用无障碍…");
         }
         new Thread(() -> {
-            boolean a11y = RootBridge.autoEnableAccessibility(MainActivity.this);
+            boolean a11y = RootBridge.isAccessibilityEnabled(MainActivity.this)
+                    || (PadPrefs.rootAutoA11y(MainActivity.this)
+                    && RootBridge.autoEnableAccessibility(MainActivity.this));
             boolean keep = PadPrefs.rootKeepAlive(MainActivity.this)
                     && RootBridge.keepAlive(MainActivity.this);
             runOnUiThread(() -> {
                 if (tvRoot != null) {
                     tvRoot.setTextColor(a11y ? Ui.ACCENT : Ui.WARN);
                     tvRoot.setText(a11y
-                            ? "已通过 Root 启用无障碍 ✓" + (keep ? "（保活已生效）" : "")
+                            ? (keep ? "无障碍与保活已生效 ✓"
+                            : "无障碍已开启 ✓（保活需要 su 或可用的内核 Root 通道）")
                             : "Root 启用无障碍失败，请到系统设置手动开启");
                 }
                 refresh();
@@ -497,10 +665,10 @@ public class MainActivity extends Activity {
                         .show();
                 return;
             }
-            String cur = "2.5.0";
+            String cur = AppInfo.versionName(this);
             String tag = rel == null ? "" : rel.tag;
             String notes = rel == null ? "" : rel.notes;
-            boolean newer = tag.compareTo("v" + cur) > 0;
+            boolean newer = UpdateChecker.isNewer(tag, cur);
             new AlertDialog.Builder(this)
                     .setTitle("上游最新：" + tag)
                     .setMessage("本项目：" + cur + "\n\n"
@@ -525,36 +693,8 @@ public class MainActivity extends Activity {
                 .setNegativeButton("关闭", null).show();
     }
 
-    private void chooseHiddenApps() { chooseApps(true); }
-
-    /** 应用多选：自动隐藏名单。 */
-    private void chooseApps(boolean hidden) {
-        android.content.pm.PackageManager pm = getPackageManager();
-        java.util.List<android.content.pm.ApplicationInfo> apps = new java.util.ArrayList<>();
-        for (android.content.pm.ApplicationInfo ai : pm.getInstalledApplications(0)) {
-            if (ai.packageName.equals(getPackageName())) continue;
-            if (pm.getLaunchIntentForPackage(ai.packageName) != null) apps.add(ai);
-        }
-        java.util.Collections.sort(apps, (x, y) ->
-                String.valueOf(x.loadLabel(pm)).compareTo(String.valueOf(y.loadLabel(pm))));
-        CharSequence[] labels = new CharSequence[apps.size()];
-        boolean[] checked = new boolean[apps.size()];
-        java.util.Set<String> cur = PadPrefs.hiddenApps(this);
-        for (int i = 0; i < apps.size(); i++) {
-            labels[i] = apps.get(i).loadLabel(pm);
-            checked[i] = cur.contains(apps.get(i).packageName);
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("在这些应用里自动隐藏")
-                .setMultiChoiceItems(labels, checked, (d, which, v) -> checked[which] = v)
-                .setPositiveButton("保存", (d, w) -> {
-                    java.util.Set<String> sel = new java.util.LinkedHashSet<>();
-                    for (int i = 0; i < apps.size(); i++) if (checked[i]) sel.add(apps.get(i).packageName);
-                    PadPrefs.setHiddenApps(this, sel);
-                    PadAccessibilityService.applyEnabled(this);
-                    toast("已保存 " + sel.size() + " 个应用");
-                })
-                .setNegativeButton("取消", null).show();
+    private void chooseHiddenApps() {
+        startActivity(new Intent(this, AppListActivity.class));
     }
 
     /** 磁贴添加指引。 */
@@ -593,15 +733,33 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onResume() { super.onResume(); refresh(); }
+    @Override protected void onResume() {
+        super.onResume();
+        refresh();
+        refreshPositionSummary();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (scrollRoot != null) out.putInt("main_scroll_y", scrollRoot.getScrollY());
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // 折叠/展开/旋转只刷新状态文字，不重新加载页面，当前滚动位置保持不变。
+        refresh();
+        refreshPositionSummary();
+    }
 
     private void refresh() {
         if (tvStatus == null) return;
+        setMasterQuietly(PadPrefs.enabled(this));
         boolean svc = PadAccessibilityService.serviceEnabled(this);
         String s;
-        if (!svc) s = "状态：请先开启无障碍服务";
-        else if (!PadPrefs.enabled(this)) s = "状态：已就绪，但总开关关闭";
-        else if (PadPrefs.enabled(this)) s = "状态：已就绪 · 用磁贴或侧边栏开关";
+        String here = ScreenProfile.label(ScreenProfile.key(this));
+        if (!svc) s = "状态：" + here + " · 请先开启无障碍服务";
+        else if (!PadPrefs.enabled(this)) s = "状态：" + here + " · 当前屏幕开关关闭";
+        else if (PadPrefs.enabled(this)) s = "状态：" + here + " · 已就绪";
         else s = "状态：已就绪";
         tvStatus.setText(s);
     }

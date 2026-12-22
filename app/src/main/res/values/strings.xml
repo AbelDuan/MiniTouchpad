@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">迷你触控板</string>
-    <string name="service_desc">屏幕边缘按住滑动唤出悬浮触控板，滑动移光标、轻点即点击；支持边缘甩出隐藏、分场景自动隐藏。</string>
+    <string name="service_desc">悬浮触控板：滑动移光标、轻点点击、长按拖动、8 方向快速滑动；支持 HyperEdge 侧边手势开关、Root 自动启用与保活（需在系统设置中开启本服务）。</string>
     <string name="shortcut_toggle">开关触控板</string>
     <string name="shortcut_toggle_long">开启或关闭迷你触控板</string>
     <string name="shortcut_settings">触控板设置</string>
