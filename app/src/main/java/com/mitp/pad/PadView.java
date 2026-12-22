@@ -39,7 +39,7 @@ class PadView extends View {
         void onPressStart();
         /** 按住结束：直接 UP。取消/多指也要补 UP。 */
         void onPressEnd();
-        void onMove(float dx, float dy);
+        void onMove(float dx, float dy, float speedDp);
         void onClick();
         /**
          * 快速滑动。dx/dy 是已经吸附到 8 个方向（水平/垂直/对角）的单位向量，
@@ -533,6 +533,10 @@ class PadView extends View {
                 float dx = x-lastX, dy = y-lastY;
                 lastX = x; lastY = y;
                 maxDisp = Math.max(maxDisp, (float) Math.hypot(x-downX, y-downY));
+                long now = e.getEventTime();
+                float dt = Math.max(1f, now - lastMoveTime);
+                lastMoveTime = now;
+                float moveSpeedDp = (float) Math.hypot(dx, dy) / dt * 1000f / density;
                 if (padHoldPending && maxDisp > PAD_HOLD_SLOP_DP * density) {
                     padHoldPending = false;
                     handler.removeCallbacks(padHoldRunnable);
@@ -552,7 +556,7 @@ class PadView extends View {
                     // 上游语义：按下已成立，光标照常跟手，服务端连续注入 MOVE。
                     if (listener != null) {
                         float speed = PadPrefs.cursorSpeedPct(getContext()) / 100f;
-                        listener.onMove(dx * speed, dy * speed);
+                        listener.onMove(dx * speed, dy * speed, moveSpeedDp);
                     }
                     return true;
                 }
@@ -575,10 +579,7 @@ class PadView extends View {
                     // 防抖用「速度」而不是「位移累积」：位移累积会让慢速滑动变成
                     // 一卡一卡（要攒够阈值才动一次）。这里逐帧都提交，
                     // 只有瞬时速度低到像是手抖/静止噪声时才丢掉这一帧。
-                    long now = e.getEventTime();
-                    float dt = Math.max(1f, now - lastMoveTime);
-                    lastMoveTime = now;
-                    float speedDp = (float) Math.hypot(dx, dy) / dt * 1000f / density;
+                    float speedDp = moveSpeedDp;
                     float noise = PadPrefs.cursorDeadzoneDp(getContext()) * 8f;   // 阈值≈噪声速度
 
                     // 噪声帧不提交，但**位移必须攒着**：直接丢掉会让来回滑动积累偏差，
@@ -596,7 +597,7 @@ class PadView extends View {
                         pendDx = 0f;
                         pendDy = 0f;
                         float speed = PadPrefs.cursorSpeedPct(getContext()) / 100f;
-                                if (listener != null) listener.onMove(mx * speed, my * speed);
+                        if (listener != null) listener.onMove(mx * speed, my * speed, speedDp);
                     }
                 }
                 return true;

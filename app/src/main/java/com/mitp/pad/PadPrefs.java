@@ -371,6 +371,14 @@ public final class PadPrefs {
     public static int flickVelDp(Context c) { return sp(c).getInt("flick_vel", 732); }
     public static void setFlickVelDp(Context c, int v) { put(c, "flick_vel", v); }
 
+    /** 整体滑动灵敏度（%）：同时作用于快速滑动距离/力度和按住拖动的移动距离。 */
+    public static int swipeSensitivityPct(Context c) {
+        return Math.max(50, Math.min(200, sp(c).getInt("swipe_sensitivity", 100)));
+    }
+    public static void setSwipeSensitivityPct(Context c, int v) {
+        put(c, "swipe_sensitivity", Math.max(50, Math.min(200, v)));
+    }
+
     // ------------------------------------------------------------ 快速滑动
     /** 快速滑动总开关。关掉后快速手势按普通移光标处理。 */
     public static boolean quickSwipeEnabled(Context c) {

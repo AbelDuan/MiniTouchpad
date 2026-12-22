@@ -215,6 +215,14 @@ public class MainActivity extends Activity {
         c.addView(Ui.seekRow(this, "抖动抑制", "档", 0, 8, PadPrefs.cursorDeadzoneDp(this),
                 v -> PadPrefs.setCursorDeadzoneDp(this, v)));
 
+        c.addView(subHeader("滑动灵敏度"));
+        c.addView(Ui.seekRow(this, "滑动灵敏度", "%", 50, 200,
+                PadPrefs.swipeSensitivityPct(this),
+                v -> PadPrefs.setSwipeSensitivityPct(this, v)));
+        c.addView(Ui.note(this, "统一调节快速滑动与按住拖动：滑得越快，移动距离越大；"
+                + "快速滑动还会缩短注入时间，等效力度更大。默认 100%，范围 50%–200%。"
+                + "普通推光标由上面的「光标灵敏度」控制。"));
+
         c.addView(subHeader("快速滑动（8 方向）"));
         c.addView(Ui.switchRow(this, "启用快速滑动",
                 "按运动峰值速度判定；瞬时短扫可用一半的最小距离，不看松手瞬间速度",
@@ -227,10 +235,10 @@ public class MainActivity extends Activity {
                 PadPrefs.flickDistDp(this), v -> PadPrefs.setFlickDistDp(this, v)));
         c.addView(Ui.seekRow(this, "扫动峰值速度", "dp/s", 600, 2000,
                 PadPrefs.flickVelDp(this), v -> PadPrefs.setFlickVelDp(this, v)));
-        c.addView(Ui.seekRow(this, "注入滑动距离", "dp", 40, 520,
+        c.addView(Ui.seekRow(this, "基础滑动距离", "dp", 40, 520,
                 PadPrefs.quickSwipeDistanceDp(this),
                 v -> PadPrefs.setQuickSwipeDistanceDp(this, v)));
-        c.addView(Ui.seekRow(this, "触发力度", "级", 1, 10,
+        c.addView(Ui.seekRow(this, "基础触发力度", "级", 1, 10,
                 PadPrefs.quickSwipeStrength(this),
                 v -> PadPrefs.setQuickSwipeStrength(this, v)));
         c.addView(Ui.switchRow(this, "快速滑动后光标停在动作终点",
@@ -239,7 +247,9 @@ public class MainActivity extends Activity {
                 v -> PadPrefs.setQuickSwipeCursorAtEnd(this, v)));
         c.addView(Ui.note(this, "左右滑动用更短的判定距离；上下、斜向按主轴取对应距离。"
                 + "快速/瞬时扫动按峰值速度判定，极快短扫的最小距离可降到设置的一半；"
-                + "慢而匀速的推光标不走扫动。动作始终从触发起始时的光标位置开始。"));
+                + "慢而匀速的推光标不走扫动。动作始终从触发起始时的光标位置开始。"
+                + "实际滑动长度和持续时间会按滑动速度与「滑动灵敏度」自动调整，"
+                + "距离/力度滑块是基础值。"));
 
         c.addView(subHeader("按住 / 长按 / 文字选择"));
         c.addView(Ui.switchRow(this, "Root 直连按住拖动",
@@ -261,6 +271,8 @@ public class MainActivity extends Activity {
                 PadPrefs.padDragUnlockMs(this),
                 v -> PadPrefs.setPadDragUnlockMs(this, v)));
         c.addView(Ui.note(this, "按住约 0.2 秒后在光标处按下，移动即系统原生拖拽。"
+                + "按住拖动距离会随手指滑动快慢和「滑动灵敏度」变化；"
+                + "「按住拖动效率」是基础倍率。"
                 + "按住可见摇杆（显示外圈时也可按住可见外圈）约 2 秒挪板：未明显移动才解锁；"
                 + "解锁后移动整块板。内圈在解锁前仍可正常操作内容。"));
         c.addView(Ui.note(this, "触摸只在可见摇杆范围内生效；透明边、方形窗口角和键盘上的触摸"

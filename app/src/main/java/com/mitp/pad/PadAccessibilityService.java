@@ -102,6 +102,8 @@ public class PadAccessibilityService extends AccessibilityService {
     private int collapsedDragBaseY;
 
     private float cursorX, cursorY;
+    /** 按住拖动开始后过滤后的手指速度（dp/s），用于速度→距离增益。 */
+    private float pressSpeedFilteredDp;
     /** 本次板手势落指时的光标位置——瞬间滑动复位要用「手势前原位」，不是滑动后的位置。 */
     private float gestureStartCursorX, gestureStartCursorY;
     /** 本次按住开始时指针位置；按住拖动结束后回到这里（用户要求指针不留在拖拽终点）。 */
@@ -1495,6 +1497,7 @@ public class PadAccessibilityService extends AccessibilityService {
 
         @Override public void onTouchDown() {
             gestureActive = true;
+            pressSpeedFilteredDp = 0f;
             flickMode = false;
             gestureStartCursorX = cursorX;
             gestureStartCursorY = cursorY;
@@ -1507,6 +1510,7 @@ public class PadAccessibilityService extends AccessibilityService {
 
         @Override public void onTouchUp() {
             gestureActive = false;
+            pressSpeedFilteredDp = 0f;
             flickMode = false;      // 保持隐藏，等下次手势再决定
             // 每次抬手都重新开始闲置计时：取消触摸、误触、没成立的按等等
             // 不产生 onClick/onMove 的路径也不会让“闲置收起”永远不再触发。
@@ -1518,14 +1522,22 @@ public class PadAccessibilityService extends AccessibilityService {
             // 60s 兜底（真正按 hide_sec 由 scheduleIdleHide 负责）
             hideBoard("idle fallback");
         }
-        @Override public void onMove(float dx, float dy) {
+        @Override public void onMove(float dx, float dy, float speedDp) {
             if (systemObstructed || boardHidden) return;
             if (moveCount++ % 25 == 0 && Logs.isEnabled(PadAccessibilityService.this)) {
                 Logs.w(PadAccessibilityService.this, "svc", "move d=" + (int)dx+","+(int)dy);
             }
             float k = PadPrefs.speed(PadAccessibilityService.this);
             if (injecting || pressing) {
+                // 按住拖动：先做一点速度平滑，再让滑动越快移动越远。
+                if (pressSpeedFilteredDp <= 0f) {
+                    pressSpeedFilteredDp = Math.max(0f, speedDp);
+                } else {
+                    pressSpeedFilteredDp += (Math.max(0f, speedDp) - pressSpeedFilteredDp) * 0.3f;
+                }
+                float pressRef = Math.max(220f, PadPrefs.flickVelDp(PadAccessibilityService.this) * 0.5f);
                 k *= PadPrefs.holdDragSpeedPct(PadAccessibilityService.this) / 100f;
+                k *= gestureSpeedGain(pressSpeedFilteredDp, pressRef);
             }
             cursorX += dx*k; cursorY += dy*k;
             clampCursor();
@@ -1552,6 +1564,7 @@ public class PadAccessibilityService extends AccessibilityService {
         }
         @Override public void onPressStart() {
             if (systemObstructed || boardHidden) return;
+            pressSpeedFilteredDp = 0f;
             pressStartCursorX = cursorX;
             pressStartCursorY = cursorY;
             pressCursorSaved = true;
@@ -1599,7 +1612,7 @@ public class PadAccessibilityService extends AccessibilityService {
             cursorX = gestureStartCursorX;
             cursorY = gestureStartCursorY;
             positionCursor();
-            dispatchQuickSwipe(dx, dy);
+            dispatchQuickSwipe(dx, dy, speedDp);
             scheduleIdleHide();
         }
 
@@ -1841,17 +1854,30 @@ public class PadAccessibilityService extends AccessibilityService {
     }
 
     /**
+     * 速度→输出倍率。1 倍速（referenceDp）在灵敏度 100% 时保持基础值；
+     * 越快越远/力越大，灵敏度整体放大或缩小这个效果。
+     */
+    private float gestureSpeedGain(float speedDp, float referenceDp) {
+        float ratio = Math.max(0.5f, Math.min(2.5f,
+                speedDp / Math.max(1f, referenceDp)));
+        float sensitivity = PadPrefs.swipeSensitivityPct(this) / 100f;
+        float speedCurve = 1f + (ratio - 1f) * 0.5f;
+        return Math.max(0.45f, Math.min(2.2f, speedCurve * sensitivity));
+    }
+
+    /**
      * 快速滑动：从当前光标位置出发，沿 8 方向向量注入直线滑动。
      *
      * 距离由 quickSwipeDistanceDp 决定，力度由 quickSwipeStrength 映射到持续时间。
      * 轨迹不整体平移（旧版绕光标中点），因为用户要求“在光标显示的位置触发”。
      * 贴边时只截短到屏幕内，避免 dispatchGesture 因越界被系统取消。
      */
-    private void dispatchQuickSwipe(float ux, float uy) {
+    private void dispatchQuickSwipe(float ux, float uy, float speedDp) {
         final float startX = cursorX, startY = cursorY;
         int w = screenW(), h = screenH();
         float margin = dp(2);
-        float maxLen = dp(PadPrefs.quickSwipeDistanceDp(this));
+        float speedGain = gestureSpeedGain(speedDp, PadPrefs.flickVelDp(this));
+        float maxLen = dp(PadPrefs.quickSwipeDistanceDp(this)) * speedGain;
         float allowed = maxLen;
         if (ux > 0.0001f) allowed = Math.min(allowed, (w - margin - startX) / ux);
         if (ux < -0.0001f) allowed = Math.min(allowed, (startX - margin) / -ux);
@@ -1861,9 +1887,14 @@ public class PadAccessibilityService extends AccessibilityService {
         final float endX = startX + ux * allowed;
         final float endY = startY + uy * allowed;
         final float gestureLen = allowed;
+        long baseDuration = 440 - (PadPrefs.quickSwipeStrength(this) - 1) * 38L;
+        long duration = Math.max(60L, Math.min(650L,
+                Math.round(baseDuration / Math.max(0.1f, speedGain))));
         Logs.w(this, "svc", "quick swipe inject start=" + Math.round(startX) + ","
                 + Math.round(startY) + " end=" + Math.round(endX) + ","
-                + Math.round(endY) + " len=" + Math.round(gestureLen) + "px");
+                + Math.round(endY) + " len=" + Math.round(gestureLen) + "px speed="
+                + Math.round(speedDp) + " gain=" + String.format(java.util.Locale.US, "%.2f", speedGain)
+                + " duration=" + duration);
 
         if (gestureLen < dp(6)) {
             // 贴边向外滑，没有可注入的空间；仍按用户选项回到/停到目标点（同点）。
@@ -1873,8 +1904,6 @@ public class PadAccessibilityService extends AccessibilityService {
             return;
         }
 
-        int strength = PadPrefs.quickSwipeStrength(this);
-        long duration = 440 - (strength - 1) * 38L;   // 力度1≈440ms，力度10≈98ms
         Path p = new Path();
         p.moveTo(startX, startY);
         p.lineTo(endX, endY);
