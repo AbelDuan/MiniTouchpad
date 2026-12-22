@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -113,9 +114,9 @@ public class PadAccessibilityService extends AccessibilityService {
     private float pressInjectX, pressInjectY;
     private boolean edgeScrollActive;
     private float edgeScrollDirX, edgeScrollDirY;
-    private long edgeScrollReadyAt, edgeScrollLastTick;
+    private long edgeScrollReadyAt, edgeScrollLastFrameNs;
+    private float edgeScrollSpeedPxPerSec;
     private static final long EDGE_SCROLL_START_DELAY_MS = 150L;
-    private static final long EDGE_SCROLL_TICK_MS = 16L;
     private static final float EDGE_SCROLL_SPEED_DP = 420f;
     private int cursorSizePx;
     private int moveCount;
@@ -1873,9 +1874,11 @@ public class PadAccessibilityService extends AccessibilityService {
             edgeScrollActive = true;
             edgeScrollRuntimeArmed = false;
             edgeScrollReadyAt = SystemClock.uptimeMillis() + EDGE_SCROLL_START_DELAY_MS;
-            edgeScrollLastTick = 0L;
-            handler.removeCallbacks(edgeScrollTick);
-            handler.postDelayed(edgeScrollTick, EDGE_SCROLL_START_DELAY_MS);
+            edgeScrollLastFrameNs = 0L;
+            edgeScrollSpeedPxPerSec = dp(EDGE_SCROLL_SPEED_DP)
+                    * PadPrefs.swipeSensitivityPct(this) / 100f;
+            Choreographer.getInstance().removeFrameCallback(edgeScrollFrame);
+            Choreographer.getInstance().postFrameCallback(edgeScrollFrame);
             Logs.w(this, "svc", "edge scroll arm dir=" + edgeScrollDirX + ","
                     + edgeScrollDirY);
         }
@@ -1889,40 +1892,50 @@ public class PadAccessibilityService extends AccessibilityService {
         edgeScrollRuntimeArmed = false;
         edgeScrollDirX = 0f;
         edgeScrollDirY = 0f;
-        handler.removeCallbacks(edgeScrollTick);
+        edgeScrollLastFrameNs = 0L;
+        Choreographer.getInstance().removeFrameCallback(edgeScrollFrame);
         if (was) Logs.w(this, "svc", "edge scroll stop");
     }
 
-    /** 手指停在边缘时继续把不可见的注入指针往外推，形成连续拖动。 */
-    private final Runnable edgeScrollTick = new Runnable() {
-        @Override public void run() {
+    /**
+     * 跟随本机 VSYNC 逐帧推进，而不是固定 16ms 定时器；屏幕 60/120Hz 时
+     * 注入频率会自动匹配当前刷新率，帧时间差用来计算这一帧的位移。
+     */
+    private final Choreographer.FrameCallback edgeScrollFrame = new Choreographer.FrameCallback() {
+        @Override public void doFrame(long frameTimeNanos) {
             if (!edgeScrollActive) return;
             if (!injecting || !attached || boardHidden || systemObstructed
                     || !PadPrefs.edgeScrollEnabled(PadAccessibilityService.this)) {
                 resetEdgeScroll();
                 return;
             }
-            long now = SystemClock.uptimeMillis();
-            if (now < edgeScrollReadyAt) {
-                handler.postDelayed(this, Math.max(1L, edgeScrollReadyAt - now));
+            long nowMs = SystemClock.uptimeMillis();
+            if (nowMs < edgeScrollReadyAt) {
+                Choreographer.getInstance().postFrameCallback(this);
                 return;
             }
             if (!edgeScrollRuntimeArmed) {
                 edgeScrollRuntimeArmed = true;
-                edgeScrollLastTick = now;
+                edgeScrollLastFrameNs = frameTimeNanos;
                 Logs.w(PadAccessibilityService.this, "svc", "edge scroll start dir="
                         + edgeScrollDirX + "," + edgeScrollDirY);
+                Choreographer.getInstance().postFrameCallback(this);
+                return;
             }
-            long dt = Math.max(1L, Math.min(40L, now - edgeScrollLastTick));
-            edgeScrollLastTick = now;
-            float speedPx = dp(EDGE_SCROLL_SPEED_DP)
-                    * PadPrefs.swipeSensitivityPct(PadAccessibilityService.this) / 100f;
-            float step = speedPx * dt / 1000f;
+            long dtNs = frameTimeNanos - edgeScrollLastFrameNs;
+            edgeScrollLastFrameNs = frameTimeNanos;
+            if (dtNs <= 0L) {
+                Choreographer.getInstance().postFrameCallback(this);
+                return;
+            }
+            // 偶发卡顿时不用把积压时间一次性灌入，避免页面猛跳。
+            float dt = Math.max(0.001f, Math.min(0.050f, dtNs / 1000000000f));
+            float step = edgeScrollSpeedPxPerSec * dt;
             pressInjectX += edgeScrollDirX * step;
             pressInjectY += edgeScrollDirY * step;
             InjectorClient.touch(android.view.MotionEvent.ACTION_MOVE,
                     pressInjectX, pressInjectY);
-            handler.postDelayed(this, EDGE_SCROLL_TICK_MS);
+            Choreographer.getInstance().postFrameCallback(this);
         }
     };
 
