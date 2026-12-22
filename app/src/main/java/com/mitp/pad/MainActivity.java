@@ -213,7 +213,7 @@ public class MainActivity extends Activity {
 
         c.addView(subHeader("快速滑动（8 方向）"));
         c.addView(Ui.switchRow(this, "启用快速滑动",
-                "严格判定：最终位移 + 松手速度 + 平均速度同时达标",
+                "按运动峰值速度判定；瞬时短扫可用一半的最小距离，不看松手瞬间速度",
                 PadPrefs.quickSwipeEnabled(this),
                 v -> PadPrefs.setQuickSwipeEnabled(this, v)));
         c.addView(Ui.seekRow(this, "左右最小距离", "dp", 20, 80,
@@ -221,7 +221,7 @@ public class MainActivity extends Activity {
                 v -> PadPrefs.setFlickDistHorizontalDp(this, v)));
         c.addView(Ui.seekRow(this, "上下最小距离", "dp", 30, 80,
                 PadPrefs.flickDistDp(this), v -> PadPrefs.setFlickDistDp(this, v)));
-        c.addView(Ui.seekRow(this, "最小速度", "dp/s", 600, 2000,
+        c.addView(Ui.seekRow(this, "扫动峰值速度", "dp/s", 600, 2000,
                 PadPrefs.flickVelDp(this), v -> PadPrefs.setFlickVelDp(this, v)));
         c.addView(Ui.seekRow(this, "注入滑动距离", "dp", 40, 520,
                 PadPrefs.quickSwipeDistanceDp(this),
@@ -234,7 +234,8 @@ public class MainActivity extends Activity {
                 PadPrefs.quickSwipeCursorAtEnd(this),
                 v -> PadPrefs.setQuickSwipeCursorAtEnd(this, v)));
         c.addView(Ui.note(this, "左右滑动用更短的判定距离；上下、斜向按主轴取对应距离。"
-                + "动作始终从触发起始时的光标位置开始。"));
+                + "快速/瞬时扫动按峰值速度判定，极快短扫的最小距离可降到设置的一半；"
+                + "慢而匀速的推光标不走扫动。动作始终从触发起始时的光标位置开始。"));
 
         c.addView(subHeader("按住 / 长按 / 文字选择"));
         c.addView(Ui.switchRow(this, "Root 直连按住拖动",

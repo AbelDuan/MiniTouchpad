@@ -21,8 +21,8 @@ import android.view.animation.DecelerateInterpolator;
  * 本版相对上游的重点改造：
  *  1. 按住语义与上游 v2.0.0 一致：到阈值立刻按下，移动就是拖动，松手抬起；
  *     有直连注入时 220ms，没有时 420ms。点击后短时间内按住可直接开始。
- *  2. 快速滑动阈值由 PadPrefs 决定；只有速度、最终位移同时达标才触发 8 方向
- *     onQuickSwipe，普通推光标不会再因为某一帧快就被判成滑动。
+ *  2. 快速滑动按整段运动的峰值速度判定；瞬时短扫可用较低的有效位移门槛，
+ *     慢而匀速的光标移动不会被误当成扫动。触发后同样走 8 方向 onQuickSwipe。
  *     由服务端按设置注入滑动，并把光标放到起点或终点。
  *  3. 外圈按住满解锁时间且没有远距离移动，振动后即可拖动整块板；
  *     内圈是按住内容。收起态禁用挪板，碰一下先展开。
@@ -112,6 +112,12 @@ class PadView extends View {
     private boolean edgeHoldPending;
     private boolean edgeTouch;
     private boolean lockDrag;
+    /** 本次移动手势的峰值速度/滤波速度；用于区分瞬时扫动与较慢的匀速移光标。 */
+    private long flickMoveStartTime;
+    private long flickSampleTime;
+    private long flickLastSampleTime;
+    private float flickPeakSpeedDp;
+    private float flickFilteredSpeedDp;
     private boolean multiFinger;
     private VelocityTracker vt;
 
@@ -388,6 +394,11 @@ class PadView extends View {
                 moved = false; draggingPad = false; holdArmed = false;
                 edgeHoldPending = false;
                 edgeTouch = inEdge;
+                flickMoveStartTime = 0L;
+                flickSampleTime = 0L;
+                flickLastSampleTime = 0L;
+                flickPeakSpeedDp = 0f;
+                flickFilteredSpeedDp = 0f;
                 leanTo(e.getX(), e.getY());
 
                 if (inEdge) {
@@ -451,11 +462,14 @@ class PadView extends View {
                 if (maxDisp > slop) {
                     if (!moved) {
                         moved = true;
+                        flickMoveStartTime = e.getEventTime();
                         handler.removeCallbacks(holdRunnable);
+                        recordFlickSample(dx, dy, e.getEventTime());
                         lastX = x; lastY = y;
                         if (listener != null) listener.onCursorShow();
                         return true;
                     }
+                    recordFlickSample(dx, dy, e.getEventTime());
                     // 防抖用「速度」而不是「位移累积」：位移累积会让慢速滑动变成
                     // 一卡一卡（要攒够阈值才动一次）。这里逐帧都提交，
                     // 只有瞬时速度低到像是手抖/静止噪声时才丢掉这一帧。
@@ -525,7 +539,8 @@ class PadView extends View {
                     float ddx = e.getX() - downX, ddy = e.getY() - downY;
                     boolean flick = PadPrefs.quickSwipeEnabled(getContext())
                             && isFlick(vx, vy, ddx, ddy,
-                            Math.max(1L, e.getEventTime() - downTime));
+                            Math.max(1L, e.getEventTime() - downTime),
+                            e.getEventTime());
                     if (!flick && listener != null) {
                         listener.onCursorShow();
                     }
@@ -540,7 +555,8 @@ class PadView extends View {
                         // 去掉 -0.0 和余弦在 45° 附近的浮点毛刺，日志/测试更好读。
                         if (Math.abs(ux) < 1e-5f) ux = 0f;
                         if (Math.abs(uy) < 1e-5f) uy = 0f;
-                        float speedDp = (float) Math.hypot(vx, vy) / density;
+                        float speedDp = Math.max((float) Math.hypot(vx, vy) / density,
+                                flickPeakSpeedDp);
                         if (listener != null) listener.onQuickSwipe(ux, uy, speedDp);
                     }
                 } else if (!moved && maxDisp <= tapSlop
@@ -556,24 +572,51 @@ class PadView extends View {
         return super.onTouchEvent(e);
     }
 
+    /** 记录一帧移动速度；仅用整段运动的峰值/平均值，不再要求松手瞬间仍然高速。 */
+    private void recordFlickSample(float dx, float dy, long time) {
+        long base = flickSampleTime > 0 ? flickSampleTime
+                : (flickLastSampleTime > 0 ? flickLastSampleTime : downTime);
+        long dt = Math.max(4L, time - base);
+        float inst = (float) Math.hypot(dx, dy) * 1000f / dt / density;
+        flickFilteredSpeedDp = flickFilteredSpeedDp <= 0f
+                ? inst : flickFilteredSpeedDp * 0.35f + inst * 0.65f;
+        flickPeakSpeedDp = Math.max(flickPeakSpeedDp,
+                Math.max(inst, flickFilteredSpeedDp));
+        flickSampleTime = time;
+        flickLastSampleTime = time;
+    }
+
     /**
-     * 严格快速滑动判定：
-     *  - 最终位移达到门槛（不是中途最大位移）；
-     *  - 松手速度达到门槛；
-     *  - 全程平均速度也不能太低（避免慢推光标后抬手甩一下）。
-     * 三项同时满足才算，普通移光标不再因单帧速度触发。
+     * 快速/瞬时扫动判定，基于整段手势的速度峰值，而不是松手那一瞬间的速度：
+     *  - 最终位移达到门槛（极快短扫可降到设置的 50%）；
+     *  - 过程峰值速度达到设置的最小速度；
+     *  - 短促扫动（<=500ms 且峰值明显高于门槛）直接成立；否则平均速度也要达到门槛的 35%。
+     * 慢而匀速地推光标通常峰值不够或持续时间较长，不会被当成扫动。
      */
-    private boolean isFlick(float vx, float vy, float ddx, float ddy, long durationMs) {
+    private boolean isFlick(float vx, float vy, float ddx, float ddy,
+                            long durationMs, long upTime) {
         if (multiFinger) return false;
         float distDp = (float) Math.hypot(ddx, ddy) / density;
         boolean horizontal = Math.abs(ddx) >= Math.abs(ddy);
         int minDist = horizontal ? PadPrefs.flickDistHorizontalDp(getContext())
                 : PadPrefs.flickDistDp(getContext());
-        if (distDp < minDist) return false;
         float v = PadPrefs.flickVelDp(getContext());
-        if ((float) Math.hypot(vx, vy) / density < v) return false;
-        float avg = distDp * 1000f / Math.max(1L, durationMs);
-        return avg >= v * 0.35f;
+        float finalSpeed = (float) Math.hypot(vx, vy) / density;
+        long activeMs = flickMoveStartTime > 0
+                ? Math.max(1L, upTime - flickMoveStartTime)
+                : Math.max(1L, durationMs);
+        float avg = distDp * 1000f / activeMs;
+        boolean veryFast = flickPeakSpeedDp >= v * 1.15f;
+        boolean shortFast = veryFast && activeMs <= 500L;
+        float requiredDist = shortFast ? minDist * 0.5f : minDist;
+        boolean ok = distDp >= requiredDist
+                && flickPeakSpeedDp >= v
+                && (shortFast || avg >= v * 0.35f);
+        Logs.w(getContext(), "flick", String.format(java.util.Locale.US,
+                "dist=%.1f/%.1fdp peak=%.0f avg=%.0f final=%.0f active=%dms fast=%s -> %s",
+                distDp, requiredDist, flickPeakSpeedDp, avg, finalSpeed, activeMs,
+                shortFast ? "yes" : "no", ok ? "SWIPE" : "cursor"));
+        return ok;
     }
 
     @Override protected void onDetachedFromWindow() {
