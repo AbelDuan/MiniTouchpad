@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Region;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.os.Handler;
@@ -63,6 +64,8 @@ class PadView extends View {
     static final int STYLE_DUAL = 2;
 
     private static final float SLOP_DP = 3.5f;
+    /** 长按挪板允许的手指微动；超过它才算“明显拖动”，取消长按。 */
+    private static final float PAD_HOLD_SLOP_DP = 12f;
     private static final float TAP_SLOP_DP = 20f;
     private static final long TAP_MAX_MS = 300;
     /** 只显示中心手柄时用 0.38；双环时内圈放大到 0.62，外圈不再占掉大半。 */
@@ -73,6 +76,16 @@ class PadView extends View {
     /** 实际可见半径 / 整个窗口半径。只显示中心摇杆时外圈不可见，可以伸出屏幕。 */
     static float visibleRadiusRatio(int style) {
         return style == STYLE_KNOB ? KNOB_RATIO_SINGLE : 1f;
+    }
+
+    /** 当前外观真正画出来的可见半径（像素）。输入法避让按这个边界判断，不能按透明窗口算。 */
+    static float visibleRadiusPx(int style, float width, float height, float density) {
+        float r = Math.min(width, height) / 2f;
+        if (style == STYLE_KNOB) return r * KNOB_RATIO_SINGLE;
+        if (style == STYLE_FLAT_BUTTON) {
+            return Math.max(1f, r - Math.max(3f * density, r * 0.055f));
+        }
+        return r;
     }
     static float knobRatio(int style) {
         return style == STYLE_DUAL ? KNOB_RATIO_DUAL : KNOB_RATIO_SINGLE;
@@ -87,6 +100,7 @@ class PadView extends View {
     /** 外圈环的独立透明度（百分比）。 */
     private int ringAlphaPercent = 100;
     private int style;
+    private Object touchRegionListener;
     private float radius;
     private float knobDx, knobDy;
     private float springFromX, springFromY;
@@ -109,9 +123,12 @@ class PadView extends View {
     private boolean moved, draggingPad, holdArmed;
     /** 外圈（大于内圈 62%）长按挪板：保留原有挪板功能，但内容操作只认中间摇杆。 */
     private static final float PAD_MOVE_EDGE_RATIO = 0.62f;
-    private boolean edgeHoldPending;
+    private boolean padHoldPending;
     private boolean edgeTouch;
-    private boolean lockDrag;
+    /** 当前为侧边收起态：只接受一下点按来展开，其余触摸全部吞掉。 */
+    private boolean collapsedMode;
+    private boolean collapsedTouch;
+    private boolean collapsedMoved;
     /** 本次移动手势的峰值速度/滤波速度；用于区分瞬时扫动与较慢的匀速移光标。 */
     private long flickMoveStartTime;
     private long flickSampleTime;
@@ -131,11 +148,27 @@ class PadView extends View {
                 PadPrefs.ringAlphaPercent(c)));
         this.style = style;
         buildShaders();
+        touchRegionListener = TouchRegionBridge.install(this, () -> {
+            int w = getWidth(), h = getHeight();
+            Region r = new Region();
+            if (w > 0 && h > 0) {
+                float radius = visibleRadiusPx(style, w, h, density);
+                Path path = new Path();
+                path.addCircle(w / 2f, h / 2f, radius, Path.Direction.CW);
+                r.setPath(path, new Region(0, 0, w, h));
+            }
+            return r;
+        });
     }
 
     void setListener(Listener l) { listener = l; }
-    /** 收起态禁止挪板；碰一下先展开（上游同款）。 */
-    void setLockDrag(boolean v) { lockDrag = v; }
+    /** 切换收起态的触摸模式；收起态下只有点按能够唤出展开。 */
+    void setCollapsed(boolean v) {
+        if (collapsedMode == v) return;
+        collapsedMode = v;
+        collapsedTouch = false;
+        collapsedMoved = false;
+    }
 
     /** 外圈独立透明度（最低 10%）。 */
     void setRingAlphaPercent(int v) {
@@ -154,11 +187,14 @@ class PadView extends View {
         invalidate();
     }
 
+    int getAlphaPercent() { return alphaPercent; }
+
     void setStyle(int s) {
         if (s == style) return;
         style = s;
         buildShaders();
         invalidate();
+        requestLayout();
     }
 
     // ---------------------------------------------------------------- 材质
@@ -175,7 +211,9 @@ class PadView extends View {
         final float cx = getWidth() / 2f, cy = getHeight() / 2f;
         final float r = radius;
         float aKnob = alphaPercent / 100f;
-        float aRing = ringAlphaPercent / 100f;
+        // 整体透明度必须同时作用到外环，否则内圈淡了、外环仍很深，看起来突兀。
+        // 外环滑块是在整体透明度之上的相对系数。
+        float aRing = aKnob * (ringAlphaPercent / 100f);
 
         // 第二种：一个圆的透明按钮，边缘只有一点阴影，中心不做立体高光/渐变。
         if (style == STYLE_FLAT_BUTTON) {
@@ -337,11 +375,21 @@ class PadView extends View {
      */
     private final Runnable padHoldRunnable = () -> {
         if (draggingPad) return;
-        if (maxDisp > SLOP_DP * getResources().getDisplayMetrics().density) return;
-        edgeHoldPending = false;
+        if (maxDisp > PAD_HOLD_SLOP_DP * getResources().getDisplayMetrics().density) {
+            padHoldPending = false;
+            return;
+        }
+        padHoldPending = false;
+        // 中间摇杆在 0.2s 后已经开始内容按压；满 2s 仍未明显移动时，
+        // 先松开内容按压，再切到挪板，避免两个手势同时生效。
+        if (holdArmed) {
+            holdArmed = false;
+            if (listener != null) listener.onPressEnd();
+        }
         draggingPad = true;
-        holdArmed = false;
         handler.removeCallbacks(holdRunnable);
+        if (spring != null) spring.cancel();
+        knobDx = 0f; knobDy = 0f;
         // 拖动基准取解锁这一刻的手指位置，避免按住期间手抖造成板瞬间跳一下。
         dragBaseRawX = lastRawX;
         dragBaseRawY = lastRawY;
@@ -352,6 +400,56 @@ class PadView extends View {
         buzz(45);
         if (listener != null) listener.onPadDragStart();
     };
+
+    /**
+     * 收起态只认一次短促点按：落指、抬手期间没有明显位移且不超过点击时长才展开。
+     * 拖动、按住、多指、快速扫动等全部在当前 View 内吞掉，不产生光标移动、内容点击或挪板。
+     * 点击范围按当前样式的真实可见圆计算（外环样式也能点中露出的弧面）。
+     */
+    private boolean handleCollapsedTouch(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                if (!insideCollapsedHandle(e.getX(), e.getY())) {
+                    collapsedTouch = false;
+                    return false;
+                }
+                collapsedTouch = true;
+                collapsedMoved = false;
+                downTime = e.getEventTime();
+                downX = e.getX(); downY = e.getY();
+                return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (collapsedTouch) collapsedMoved = true;
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (collapsedTouch && Math.hypot(e.getX() - downX, e.getY() - downY) > tapSlop) {
+                    collapsedMoved = true;
+                }
+                return true;
+            case MotionEvent.ACTION_POINTER_UP:
+                return true;
+            case MotionEvent.ACTION_UP: {
+                if (!collapsedTouch) return true;
+                boolean tap = !collapsedMoved
+                        && e.getEventTime() - downTime <= TAP_MAX_MS;
+                collapsedTouch = false;
+                if (tap && listener != null) listener.onClick();
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                collapsedTouch = false;
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private boolean insideCollapsedHandle(float x, float y) {
+        float cx = getWidth() / 2f, cy = getHeight() / 2f;
+        float dx = x - cx, dy = y - cy;
+        float r = Math.min(cx, cy) * visibleRadiusRatio(style);
+        return dx * dx + dy * dy <= r * r;
+    }
 
     /** 内容手势（移动/点击/按住/拖选）只接受中间摇杆的实际范围。 */
     private boolean insideKnob(float x, float y) {
@@ -373,10 +471,11 @@ class PadView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         if (vt != null) vt.addMovement(e);
+        if (collapsedMode) return handleCollapsedTouch(e);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
                 boolean inKnob = insideKnob(e.getX(), e.getY());
-                boolean inEdge = !inKnob && !lockDrag && onEdgeRing(e.getX(), e.getY());
+                boolean inEdge = !inKnob && onEdgeRing(e.getX(), e.getY());
                 // 中间摇杆之外、外圈挪板区之外的透明地带不接管任何触摸。
                 if (!inKnob && !inEdge) return false;
                 if (vt == null) vt = VelocityTracker.obtain();
@@ -392,7 +491,7 @@ class PadView extends View {
                 downTime = e.getEventTime(); maxDisp = 0f;
                 lastMoveTime = e.getEventTime();
                 moved = false; draggingPad = false; holdArmed = false;
-                edgeHoldPending = false;
+                padHoldPending = true;
                 edgeTouch = inEdge;
                 flickMoveStartTime = 0L;
                 flickSampleTime = 0L;
@@ -401,11 +500,13 @@ class PadView extends View {
                 flickFilteredSpeedDp = 0f;
                 leanTo(e.getX(), e.getY());
 
+                // 内圈手柄和外圈都可以长按挪板：按住约 2 秒、没有明显移动后，
+                // 由 padHoldRunnable 振动并进入挪板态。内圈在此之前仍按原逻辑操作内容。
+                handler.postDelayed(padHoldRunnable,
+                        PadPrefs.padDragUnlockMs(getContext()));
+
                 if (inEdge) {
                     // 外圈只服务挪板，不移动光标、不点击、不按住内容。
-                    edgeHoldPending = true;
-                    handler.postDelayed(padHoldRunnable,
-                            PadPrefs.padDragUnlockMs(getContext()));
                     return true;
                 }
 
@@ -422,6 +523,7 @@ class PadView extends View {
             }
             case MotionEvent.ACTION_POINTER_DOWN:
                 multiFinger = true;
+                padHoldPending = false;
                 handler.removeCallbacks(holdRunnable);
                 handler.removeCallbacks(padHoldRunnable);
                 return true;
@@ -431,6 +533,10 @@ class PadView extends View {
                 float dx = x-lastX, dy = y-lastY;
                 lastX = x; lastY = y;
                 maxDisp = Math.max(maxDisp, (float) Math.hypot(x-downX, y-downY));
+                if (padHoldPending && maxDisp > PAD_HOLD_SLOP_DP * density) {
+                    padHoldPending = false;
+                    handler.removeCallbacks(padHoldRunnable);
+                }
 
                 if (draggingPad) {
                     if (knobDx != 0f || knobDy != 0f) {
@@ -451,11 +557,7 @@ class PadView extends View {
                     return true;
                 }
                 if (edgeTouch) {
-                    // 外圈只留「按住满解锁时间挪板」：手指一动就取消；不会接管光标。
-                    if (edgeHoldPending && maxDisp > slop) {
-                        edgeHoldPending = false;
-                        handler.removeCallbacks(padHoldRunnable);
-                    }
+                    // 外圈只留「按住满解锁时间挪板」；明显移动时上面的 padHoldPending 已取消。
                     return true;
                 }
                 leanTo(x, y);
@@ -520,7 +622,7 @@ class PadView extends View {
                 boolean wasEdgeTouch = edgeTouch;
                 draggingPad = false;
                 holdArmed = false;
-                edgeHoldPending = false;
+                padHoldPending = false;
                 edgeTouch = false;
                 if (listener != null) listener.onTouchUp();
                 if (wasArmed && listener != null) listener.onPressEnd();
@@ -612,10 +714,12 @@ class PadView extends View {
         boolean ok = distDp >= requiredDist
                 && flickPeakSpeedDp >= v
                 && (shortFast || avg >= v * 0.35f);
-        Logs.w(getContext(), "flick", String.format(java.util.Locale.US,
-                "dist=%.1f/%.1fdp peak=%.0f avg=%.0f final=%.0f active=%dms fast=%s -> %s",
-                distDp, requiredDist, flickPeakSpeedDp, avg, finalSpeed, activeMs,
-                shortFast ? "yes" : "no", ok ? "SWIPE" : "cursor"));
+        if (Logs.isEnabled(getContext())) {
+            Logs.w(getContext(), "flick", String.format(java.util.Locale.US,
+                    "dist=%.1f/%.1fdp peak=%.0f avg=%.0f final=%.0f active=%dms fast=%s -> %s",
+                    distDp, requiredDist, flickPeakSpeedDp, avg, finalSpeed, activeMs,
+                    shortFast ? "yes" : "no", ok ? "SWIPE" : "cursor"));
+        }
         return ok;
     }
 

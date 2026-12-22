@@ -29,6 +29,9 @@ public final class Logs {
             new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US);
 
     /** 单线程串行写，日志顺序不丢；线程设为后台优先级，不跟界面抢 CPU。 */
+    /** -1 未读取；由首条日志/界面开关同步到偏好设置，避免每条日志读一次 SharedPreferences。 */
+    private static volatile int enabled = -1;
+
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "pad-log");
         t.setPriority(Thread.MIN_PRIORITY);
@@ -38,8 +41,23 @@ public final class Logs {
 
     private Logs() { }
 
+    public static boolean isEnabled(Context c) {
+        if (c == null) return false;
+        int v = enabled;
+        if (v < 0) {
+            v = PadPrefs.logsEnabled(c) ? 1 : 0;
+            enabled = v;
+        }
+        return v == 1;
+    }
+
+    /** 与设置开关保持同步，避免关闭后仍格式化/排队大量日志。 */
+    public static void setEnabled(boolean on) {
+        enabled = on ? 1 : 0;
+    }
+
     public static void w(Context c, String tag, String msg) {
-        if (c == null) return;
+        if (c == null || !isEnabled(c)) return;
         final String line;
         synchronized (FMT) {
             line = FMT.format(new Date()) + " [" + tag + "] " + msg + "\n";

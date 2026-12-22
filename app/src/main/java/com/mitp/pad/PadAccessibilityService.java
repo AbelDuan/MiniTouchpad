@@ -19,6 +19,7 @@ import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
@@ -66,8 +67,10 @@ public class PadAccessibilityService extends AccessibilityService {
     private boolean attached;
     private int lastW, lastH;
 
-    private boolean suppressNextTap;
     private boolean systemObstructed;
+    /** 进入全屏/游戏全屏的时刻；0 表示当前不在等待隐藏。 */
+    private long fullscreenHideSince;
+    private final Runnable fullscreenHideCheck = this::updateObstruction;
     private boolean shadeOpen;
     private boolean screenOff;
     private String foregroundPkg = "";
@@ -83,6 +86,20 @@ public class PadAccessibilityService extends AccessibilityService {
     private long wakeDownAt;
     private float wakeDownX, wakeDownY;
     private int padRestoreX = Integer.MIN_VALUE, padRestoreY = Integer.MIN_VALUE;
+    /** 收起态触控代理：只覆盖图标附近的紧凑区域，视觉板本身保持不可触摸。 */
+    private View collapsedTouchProxy;
+    private WindowManager.LayoutParams collapsedTouchLp;
+    /** 键盘与透明触控板窗口重叠时的紧凑触摸代理；视觉窗口保持不可触摸。 */
+    private View padKeyProxy;
+    private WindowManager.LayoutParams padKeyLp;
+    /** 收起/展开几何动画；用序号丢弃被取消动画的迟到回调。 */
+    private ValueAnimator padAnim;
+    private int padAnimSeq;
+    private static final long PAD_ANIM_MS = 220L;
+    /** 收起态图标被上下拖动后的独立纵坐标；按屏幕状态记忆，不影响展开位置。 */
+    private final java.util.HashMap<String, Integer> collapsedAnchorY =
+            new java.util.HashMap<>();
+    private int collapsedDragBaseY;
 
     private float cursorX, cursorY;
     /** 本次板手势落指时的光标位置——瞬间滑动复位要用「手势前原位」，不是滑动后的位置。 */
@@ -308,6 +325,7 @@ public class PadAccessibilityService extends AccessibilityService {
         // 侧边手势要求“显示”时，即使之前自动收起成小点，也直接展开到目标位置。
         if (PadPrefs.hasPendingShow(this)) collapsed = false;
         systemObstructed = false;
+        fullscreenHideSince = 0;
         addCursorWindow();
         addPadWindow();
         attached = true;
@@ -322,10 +340,15 @@ public class PadAccessibilityService extends AccessibilityService {
         scheduleObstructionCheck();
         schedulePoll();
         scheduleIdleHide();
+        syncCollapsedTouchProxy();
+        syncPadKeyProxy();
     }
 
     private void detach() {
         handler.removeCallbacksAndMessages(null);
+        cancelPadAnim();
+        removeCollapsedTouchProxy();
+        removePadKeyProxy();
         if (pressing) endPress();
         releaseInject();
         restorePressCursor();
@@ -334,6 +357,7 @@ public class PadAccessibilityService extends AccessibilityService {
         removeWin(pad); pad = null;
         attached = false; systemObstructed = false; padDragging = false;
         imeDocked = false;
+        fullscreenHideSince = 0;
     }
     private void removeWin(View v) { if (v != null) { try { wm.removeView(v); } catch (Exception ignored) { } } }
 
@@ -341,6 +365,8 @@ public class PadAccessibilityService extends AccessibilityService {
         cursorRoot = new FrameLayout(this);
         cursorRoot.setClipChildren(false);
         cursorDot = new CursorView(this);
+        cursorDot.setCursorStyle(PadPrefs.cursorStyle(this));
+        cursorDot.setCursorOpacity(PadPrefs.cursorOpacityPercent(this));
         int size = Math.max((int) dp(10), (int)(dp(PadPrefs.sizeDp(this)) * 0.15f));
         cursorSizePx = size;
         cursorRoot.addView(cursorDot, new FrameLayout.LayoutParams(size, size));
@@ -348,7 +374,8 @@ public class PadAccessibilityService extends AccessibilityService {
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
         cursorLp.gravity = Gravity.TOP | Gravity.START;
         fitToFullScreen(cursorLp);
@@ -364,13 +391,14 @@ public class PadAccessibilityService extends AccessibilityService {
                 collapsed ? COLLAPSED_ALPHA : PadPrefs.alphaPercent(this),
                 PadPrefs.style(this));
         pad.setListener(padListener);
-        pad.setLockDrag(collapsed);
+        pad.setCollapsed(collapsed);
         int winPx = collapsed ? Math.max(1, Math.round(sizePx * COLLAPSED_SCALE)) : sizePx;
+        int padFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        if (collapsed) padFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         padLp = new WindowManager.LayoutParams(winPx, winPx,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, padFlags,
                 PixelFormat.TRANSLUCENT);
         padLp.gravity = Gravity.TOP | Gravity.START;
         fitToFullScreen(padLp);
@@ -451,12 +479,30 @@ public class PadAccessibilityService extends AccessibilityService {
         padLp.y = Math.round(cy - half);
         if (pad != null) { try { wm.updateViewLayout(pad, padLp); } catch (Exception ignored) { } }
         if (persist) PadPrefs.setTempPosition(this, padLp.x, padLp.y);
+        syncPadKeyProxy();
+    }
+
+    /** 箭头样式的点击热点在窗口左上角的箭头尖端，圆形样式在圆心。 */
+    private void clampCursor() {
+        int style = PadPrefs.cursorStyle(this);
+        float left, top, right, bottom;
+        if (CursorView.isPointerStyle(style)) {
+            // 箭头主体可以伸出屏幕，尖端仍能到边缘；窗口本身不可触摸。
+            left = top = right = bottom = 0f;
+        } else {
+            left = top = right = bottom = cursorSizePx / 2f;
+        }
+        int w = screenW(), h = screenH();
+        cursorX = Math.max(left, Math.min(cursorX, w - right));
+        cursorY = Math.max(top, Math.min(cursorY, h - bottom));
     }
 
     private void positionCursor() {
         if (cursorLp == null) return;
-        float r = cursorSizePx/2f;
-        int x = Math.round(cursorX-r), y = Math.round(cursorY-r);
+        int style = PadPrefs.cursorStyle(this);
+        float hot = CursorView.isPointerStyle(style)
+                ? dp(CursorView.ARROW_TIP_DP) : cursorSizePx / 2f;
+        int x = Math.round(cursorX - hot), y = Math.round(cursorY - hot);
         if (cursorLp.x == x && cursorLp.y == y) return;
         cursorLp.x = x; cursorLp.y = y;
         if (cursorRoot != null) { try { wm.updateViewLayout(cursorRoot, cursorLp); } catch (Exception ignored) { } }
@@ -464,6 +510,7 @@ public class PadAccessibilityService extends AccessibilityService {
 
     /** 光标平滑移动：复位这类跳变用 130ms 减速动画，和板体回弹的手感统一。 */
     private ValueAnimator cursorAnim;
+    private int cursorFadeSeq;
     private void animateCursorTo(float tx, float ty) {
         if (cursorAnim != null) cursorAnim.cancel();
         final float fx = cursorX, fy = cursorY;
@@ -494,9 +541,7 @@ public class PadAccessibilityService extends AccessibilityService {
         handler.postDelayed(hideCursor, CURSOR_IDLE_HIDE_MS);
         positionCursor();
     }
-    private final Runnable hideCursor = () -> {
-        if (cursorDot != null) cursorDot.setVisibility(View.INVISIBLE);
-    };
+    private final Runnable hideCursor = this::fadeCursorOutAndHide;
 
     /** 板手势进行中：期间一切跨进程判定都要让路，否则滑动必然掉帧。 */
     private boolean gestureActive;
@@ -507,17 +552,39 @@ public class PadAccessibilityService extends AccessibilityService {
     private boolean flickMode;
     private long lastObstructionAt;
 
-    /** 光标渐入：透明度从 0 到 1，避免「啪」地出现。 */
+    /** 光标淡入并轻微放大；快速滑动结束等场景也统一走这里。 */
     private void fadeCursorIn() {
         if (cursorRoot == null) return;
+        cursorFadeSeq++;
         cursorRoot.animate().cancel();
         cursorRoot.setAlpha(0f);
-        cursorRoot.animate().alpha(1f).setDuration(140).start();
+        cursorRoot.setScaleX(0.90f);
+        cursorRoot.setScaleY(0.90f);
+        cursorRoot.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(160).start();
+    }
+
+    /** 光标淡出并轻微缩小，结束后才真正设为 INVISIBLE。 */
+    private void fadeCursorOutAndHide() {
+        if (cursorDot == null) return;
+        if (cursorRoot == null) {
+            cursorDot.setVisibility(View.INVISIBLE);
+            return;
+        }
+        final int seq = ++cursorFadeSeq;
+        cursorRoot.animate().cancel();
+        cursorRoot.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f)
+                .setDuration(100)
+                .withEndAction(() -> {
+                    if (seq != cursorFadeSeq || cursorRoot == null || cursorDot == null) return;
+                    cursorDot.setVisibility(View.INVISIBLE);
+                })
+                .start();
     }
 
     private void hideCursorNow() {
         handler.removeCallbacks(hideCursor);
-        if (cursorDot != null) cursorDot.setVisibility(View.INVISIBLE);
+        fadeCursorOutAndHide();
     }
 
     // --------------------------------------------------------- 热区手势/唤醒
@@ -528,6 +595,7 @@ public class PadAccessibilityService extends AccessibilityService {
         if (collapsed) setCollapsed(false);
         if (pad != null) pad.setVisibility(systemObstructed ? View.INVISIBLE : View.VISIBLE);
         if (cursorDot != null) cursorDot.setVisibility(View.INVISIBLE);
+        syncPadKeyProxy();
         scheduleIdleHide();
     }
 
@@ -680,6 +748,7 @@ public class PadAccessibilityService extends AccessibilityService {
         if (!systemObstructed) pad.setVisibility(View.VISIBLE);
         boardHidden = false;
         PadPrefs.setRuntimePlacement(this, padLp.x, padLp.y);
+        syncPadKeyProxy();
         scheduleIdleHide();
         Logs.w(this, "svc", "place pad side=" + side + " at " + padLp.x + "," + padLp.y);
     }
@@ -800,6 +869,7 @@ public class PadAccessibilityService extends AccessibilityService {
         padLp.y = Math.max(0, Math.min(Math.round(yo - size / 2f),
                 screenH() - size - padBottomLimit()));
         try { wm.updateViewLayout(pad, padLp); } catch (Exception ignored) { }
+        syncPadKeyProxy();
     }
 
     /**
@@ -818,38 +888,364 @@ public class PadAccessibilityService extends AccessibilityService {
         float visibleFrac = (1f - shapeRatio) / 2f + shapeRatio * percent;
         int visible = Math.max(1, Math.round(box * visibleFrac));
         padLp.x = left ? visible - box : w - visible;
-        padLp.y = Math.max((int) dp(80), Math.min(padLp.y, h - box - (int) dp(80)));
+        int minY = (int) dp(80);
+        int maxY = Math.max(minY, h - box - (int) dp(80));
+        Integer savedY = collapsedAnchorY.get(ScreenProfile.key(this));
+        int y = savedY != null ? savedY : padLp.y;
+        padLp.y = Math.max(minY, Math.min(y, maxY));
     }
 
-    /** 展开 / 收起：只改窗口尺寸与位置，不重建 View（重建会丢状态、偶发消失）。 */
-    private void setCollapsed(boolean v) {
+    /** 展开 / 收起。默认立即完成；侧边闲置收起和唤出使用带动画的版本。 */
+    private void setCollapsed(boolean v) { setCollapsed(v, false); }
+
+    private void setCollapsed(boolean v, boolean animate) {
         if (collapsed == v) return;
-        if (v && padLp != null) {
-            padRestoreX = padLp.x;
-            padRestoreY = padLp.y;
+        int startW = 0, startH = 0, startX = 0, startY = 0, startAlpha = 0;
+        if (padLp != null) {
+            startW = padLp.width;
+            startH = padLp.height;
+            startX = padLp.x;
+            startY = padLp.y;
         }
+        if (pad != null) startAlpha = pad.getAlphaPercent();
+        if (v && padLp != null) {
+            // 键盘临时把板顶上去时，展开位置仍记键盘弹出前的坐标，避免把避让位置当成新默认位置。
+            padRestoreX = imeDocked ? imeSavedX : padLp.x;
+            padRestoreY = imeDocked ? imeSavedY : padLp.y;
+        }
+        cancelPadAnim();
+        removeCollapsedTouchProxy();
+        removePadKeyProxy();
         collapsed = v;
         if (!attached) return;
         Logs.w(this, "svc", "collapsed=" + v);
-        if (pad == null || padLp == null) { addPadWindow(); return; }
+        if (pad == null || padLp == null) {
+            addPadWindow();
+            syncCollapsedTouchProxy();
+            return;
+        }
         int sizePx = (int) dp(PadPrefs.sizeDp(this));
+        int targetW, targetH, targetX, targetY, targetAlpha;
         if (v) {
             int small = Math.max(1, Math.round(sizePx * COLLAPSED_SCALE));
             padLp.width = small;
             padLp.height = small;
+            padLp.x = startX;
+            padLp.y = startY;
             collapsedPos(sizePx);          // 以展开态中心判断最近侧，按小窗口算露出
-            pad.setAlphaPercent(COLLAPSED_ALPHA);
+            targetW = small;
+            targetH = small;
+            targetX = padLp.x;
+            targetY = padLp.y;
+            targetAlpha = COLLAPSED_ALPHA;
         } else {
+            targetW = sizePx;
+            targetH = sizePx;
+            targetX = padRestoreX != Integer.MIN_VALUE ? padRestoreX : defaultPadX(sizePx);
+            targetY = padRestoreY != Integer.MIN_VALUE ? padRestoreY : defaultPadY(sizePx);
             padLp.width = sizePx;
             padLp.height = sizePx;
-            padLp.x = padRestoreX != Integer.MIN_VALUE ? padRestoreX : defaultPadX(sizePx);
-            padLp.y = padRestoreY != Integer.MIN_VALUE ? padRestoreY : defaultPadY(sizePx);
-            pad.setAlphaPercent(PadPrefs.alphaPercent(this));
+            padLp.x = targetX;
+            padLp.y = targetY;
+            targetAlpha = PadPrefs.alphaPercent(this);
         }
-        pad.setLockDrag(v);
+        pad.setCollapsed(v);
+
+        boolean canAnimate = animate && startW > 0 && startH > 0;
+        if (canAnimate) {
+            // 动画期间视觉板不可触摸；结束收起时再挂上紧凑代理，结束展开时恢复触摸。
+            padLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            padLp.width = startW;
+            padLp.height = startH;
+            padLp.x = startX;
+            padLp.y = startY;
+            pad.setAlphaPercent(startAlpha);
+            try { wm.updateViewLayout(pad, padLp); } catch (Exception ignored) { }
+            startPadAnim(v, startX, startY, startW, startH, startAlpha,
+                    targetX, targetY, targetW, targetH, targetAlpha);
+            return;
+        }
+
+        padLp.flags = v
+                ? (padLp.flags | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                : (padLp.flags & ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        padLp.width = targetW;
+        padLp.height = targetH;
+        padLp.x = targetX;
+        padLp.y = targetY;
+        pad.setAlphaPercent(targetAlpha);
         try { wm.updateViewLayout(pad, padLp); } catch (Exception ignored) { }
         clampPad(false);
         if (!v) adjustForIme();
+        if (v) syncCollapsedTouchProxy();
+        syncPadKeyProxy();
+    }
+
+    private void startPadAnim(boolean toCollapsed,
+                              int sx, int sy, int sw, int sh, int sa,
+                              int tx, int ty, int tw, int th, int ta) {
+        final int seq = ++padAnimSeq;
+        padAnim = ValueAnimator.ofFloat(0f, 1f);
+        padAnim.setDuration(PAD_ANIM_MS);
+        padAnim.setInterpolator(new DecelerateInterpolator());
+        padAnim.addUpdateListener(a -> {
+            if (seq != padAnimSeq) return;
+            float f = (float) a.getAnimatedValue();
+            padLp.x = Math.round(sx + (tx - sx) * f);
+            padLp.y = Math.round(sy + (ty - sy) * f);
+            padLp.width = Math.max(1, Math.round(sw + (tw - sw) * f));
+            padLp.height = Math.max(1, Math.round(sh + (th - sh) * f));
+            pad.setAlphaPercent(Math.round(sa + (ta - sa) * f));
+            try { wm.updateViewLayout(pad, padLp); } catch (Exception ignored) { }
+        });
+        padAnim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                if (seq != padAnimSeq) return;
+                padAnim = null;
+                finishPadAnim(toCollapsed, tx, ty, tw, th, ta);
+            }
+        });
+        padAnim.start();
+    }
+
+    private void finishPadAnim(boolean toCollapsed,
+                               int tx, int ty, int tw, int th, int ta) {
+        if (!attached || pad == null || padLp == null) return;
+        padLp.x = tx;
+        padLp.y = ty;
+        padLp.width = tw;
+        padLp.height = th;
+        pad.setAlphaPercent(ta);
+        if (toCollapsed) {
+            padLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        } else {
+            padLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        }
+        try { wm.updateViewLayout(pad, padLp); } catch (Exception ignored) { }
+        if (toCollapsed) {
+            syncCollapsedTouchProxy();
+        } else {
+            clampPad(false);
+            adjustForIme();
+        }
+        syncPadKeyProxy();
+    }
+
+    private void cancelPadAnim() {
+        padAnimSeq++;
+        if (padAnim != null) {
+            ValueAnimator a = padAnim;
+            padAnim = null;
+            a.cancel();
+        }
+    }
+
+    private void removeCollapsedTouchProxy() {
+        if (collapsedTouchProxy == null) return;
+        removeWin(collapsedTouchProxy);
+        collapsedTouchProxy = null;
+        collapsedTouchLp = null;
+    }
+
+    private void removePadKeyProxy() {
+        if (padKeyProxy != null) removeWin(padKeyProxy);
+        padKeyProxy = null;
+        padKeyLp = null;
+    }
+
+    private boolean padVisualCanBeTouchable() {
+        return attached && !collapsed && !boardHidden && !systemObstructed && padAnim == null
+                && pad != null && padLp != null && pad.getVisibility() == View.VISIBLE
+                && injectionPassThroughCount <= 0;
+    }
+
+    private boolean padNeedsKeyProxy() {
+        return attached && !collapsed && !boardHidden && !systemObstructed && padAnim == null
+                && pad != null && padLp != null && pad.getVisibility() == View.VISIBLE
+                && winIme && imeTop > 0 && padLp.y + padLp.height > imeTop;
+    }
+
+    private void setPadWindowTouchableFlag(boolean touchable) {
+        if (padLp == null) return;
+        int flags = padLp.flags;
+        int next = touchable ? (flags & ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                : (flags | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        if (next == flags) return;
+        padLp.flags = next;
+        if (pad != null) {
+            try { wm.updateViewLayout(pad, padLp); } catch (Exception ignored) { }
+        }
+    }
+
+    private void setPadKeyProxyTouchableFlag(boolean touchable) {
+        if (padKeyProxy == null || padKeyLp == null) return;
+        int flags = padKeyLp.flags;
+        int next = touchable ? (flags & ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                : (flags | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        if (next == flags) return;
+        padKeyLp.flags = next;
+        try { wm.updateViewLayout(padKeyProxy, padKeyLp); } catch (Exception ignored) { }
+    }
+
+    /**
+     * 键盘弹起时，触控板透明窗口可能伸进键盘区域。视觉窗口保持不可触摸，
+     * 只用一个贴着可见手柄外接方框的小窗口接手势；代理下缘不会低于键盘上缘。
+     * 只有窗口真的和键盘相交才启用，键盘退出后恢复原窗口的触摸。
+     */
+    private void syncPadKeyProxy() {
+        boolean need = padNeedsKeyProxy();
+        if (!need) {
+            if (padKeyProxy != null) removePadKeyProxy();
+            setPadWindowTouchableFlag(padVisualCanBeTouchable());
+            return;
+        }
+        float density = getResources().getDisplayMetrics().density;
+        float visibleR = PadView.visibleRadiusPx(PadPrefs.style(this),
+                padLp.width, padLp.height, density);
+        int size = Math.max(1, Math.round(visibleR * 2f));
+        int x = Math.round(padLp.x + padLp.width / 2f - visibleR);
+        int y = Math.round(padLp.y + padLp.height / 2f - visibleR);
+        if (padKeyProxy == null) {
+            PadTouchProxy proxy = new PadTouchProxy(this, this::forwardPadProxyTouch);
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.x = x;
+            lp.y = y;
+            fitToFullScreen(lp);
+            try {
+                wm.addView(proxy, lp);
+            } catch (Exception e) {
+                Logs.w(this, "svc", "keyboard touch proxy add failed");
+                setPadWindowTouchableFlag(padVisualCanBeTouchable());
+                return;
+            }
+            padKeyProxy = proxy;
+            padKeyLp = lp;
+        } else {
+            WindowManager.LayoutParams lp = padKeyLp;
+            if (lp.width != size || lp.height != size || lp.x != x || lp.y != y) {
+                lp.width = size;
+                lp.height = size;
+                lp.x = x;
+                lp.y = y;
+                try { wm.updateViewLayout(padKeyProxy, lp); } catch (Exception ignored) { }
+            }
+        }
+        setPadWindowTouchableFlag(false);
+        setPadKeyProxyTouchableFlag(injectionPassThroughCount <= 0);
+    }
+
+    private void forwardPadProxyTouch(MotionEvent e) {
+        if (pad == null || padLp == null || padKeyLp == null) return;
+        MotionEvent copy = MotionEvent.obtain(e);
+        copy.offsetLocation(padKeyLp.x - padLp.x, padKeyLp.y - padLp.y);
+        try {
+            pad.dispatchTouchEvent(copy);
+        } finally {
+            copy.recycle();
+        }
+    }
+
+    /**
+     * 收起时视觉板整窗不可触摸；再挂一个只覆盖图标附近的紧凑透明代理。
+     * 目标上下各留可见图标高度的 10%（总共约 20%），其他侧边区域完全不拦截。
+     */
+    private void syncCollapsedTouchProxy() {
+        removeCollapsedTouchProxy();
+        if (!attached || !collapsed || boardHidden || systemObstructed
+                || pad == null || padLp == null
+                || pad.getVisibility() != View.VISIBLE) return;
+
+        int box = padLp.width;
+        if (box <= 1) return;
+        boolean left = padLp.x + box / 2f < screenW() / 2f;
+        int visible = left ? padLp.x + box : screenW() - padLp.x;
+        visible = Math.max(0, Math.min(box, visible));
+
+        float halfBox = box / 2f;
+        float shapeRadius = halfBox * PadView.visibleRadiusRatio(PadPrefs.style(this));
+        float d = visible - halfBox;
+        float halfHeight;
+        if (d >= shapeRadius) halfHeight = shapeRadius;
+        else if (d <= -shapeRadius) return;
+        else halfHeight = (float) Math.sqrt(Math.max(0f,
+                shapeRadius * shapeRadius - d * d));
+
+        float visLeft = left ? box - visible : 0f;
+        float visRight = left ? box : visible;
+        float x1 = Math.max(halfBox - shapeRadius, visLeft);
+        float x2 = Math.min(halfBox + shapeRadius, visRight);
+        if (halfHeight < 0.5f || x2 <= x1) return;
+
+        float iconHeight = halfHeight * 2f;
+        float extraY = iconHeight * 0.20f;     // 上、下各 10%
+        float targetH = Math.min(box, Math.max(iconHeight + extraY, dp(24)));
+        float targetW = Math.min(box, Math.max(x2 - x1, dp(18)));
+        int w = Math.max(1, Math.round(targetW));
+        int h = Math.max(1, Math.round(targetH));
+        int x = left ? 0 : Math.max(0, screenW() - w);
+        int y = Math.round(padLp.y + halfBox - h / 2f);
+        y = Math.max(0, Math.min(y, Math.max(0, screenH() - h)));
+
+        CollapsedTouchView.Listener l = new CollapsedTouchView.Listener() {
+            @Override public void onSummon() { summonFromCollapsed(); }
+            @Override public void onVerticalDragStart() { collapsedDragStart(); }
+            @Override public void onVerticalDrag(float totalDy) { collapsedDrag(totalDy); }
+            @Override public void onVerticalDragEnd() { collapsedDragEnd(); }
+        };
+        CollapsedTouchView proxy = new CollapsedTouchView(this, left, l);
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                w, h, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = x;
+        lp.y = y;
+        fitToFullScreen(lp);
+        wm.addView(proxy, lp);
+        collapsedTouchProxy = proxy;
+        collapsedTouchLp = lp;
+    }
+
+    /** 代理点按或朝屏幕内侧滑出时唤出；其余动作在代理里已经吞掉。 */
+    private void summonFromCollapsed() {
+        if (!attached) return;
+        if (collapsed) setCollapsed(false, true);
+        scheduleIdleHide();
+    }
+
+    private void collapsedDragStart() {
+        collapsedDragBaseY = padLp != null ? padLp.y : 0;
+    }
+
+    /** 上下拖动只移动当前收起窗口和代理；展开目标仍使用原来的 padRestoreY。 */
+    private void collapsedDrag(float totalDy) {
+        if (!attached || !collapsed || padLp == null || pad == null) return;
+        int minY = (int) dp(80);
+        int maxY = Math.max(minY, screenH() - padLp.height - (int) dp(80));
+        int newY = Math.max(minY, Math.min(maxY,
+                Math.round(collapsedDragBaseY + totalDy)));
+        int delta = newY - padLp.y;
+        if (delta == 0) return;
+        padLp.y = newY;
+        try { wm.updateViewLayout(pad, padLp); } catch (Exception ignored) { }
+        if (collapsedTouchProxy != null && collapsedTouchLp != null) {
+            collapsedTouchLp.y += delta;
+            try { wm.updateViewLayout(collapsedTouchProxy, collapsedTouchLp); }
+            catch (Exception ignored) { }
+        }
+        collapsedAnchorY.put(ScreenProfile.key(this), newY);
+    }
+
+    private void collapsedDragEnd() {
+        // 位置已在拖动中更新；不要改 padRestoreY，点击展开仍回原来的展开位置。
     }
 
     private void hideBoard(String reason) {
@@ -858,6 +1254,8 @@ public class PadAccessibilityService extends AccessibilityService {
         Logs.w(this, "svc", "hide board: " + reason);
         if (pad != null) pad.setVisibility(View.INVISIBLE);
         if (cursorDot != null) cursorDot.setVisibility(View.INVISIBLE);
+        removeCollapsedTouchProxy();
+        removePadKeyProxy();
         handler.removeCallbacks(idleHide);
     }
 
@@ -873,7 +1271,7 @@ public class PadAccessibilityService extends AccessibilityService {
         if (!autoCollapseAllowed()) return;
         if (pad != null && pad.getVisibility() == View.VISIBLE) {
             Logs.w(this, "svc", "idle -> collapse");
-            setCollapsed(true);
+            setCollapsed(true, true);
         }
     };
 
@@ -910,7 +1308,8 @@ public class PadAccessibilityService extends AccessibilityService {
         if (gestureActive) return;
         List<AccessibilityWindowInfo> ws = safeWindows();
         boolean hide = shouldHide(ws);
-        if (hide != systemObstructed) {
+        boolean obstructionChanged = hide != systemObstructed;
+        if (obstructionChanged) {
             systemObstructed = hide;
             Logs.w(this, "svc", "obstruct=" + hide + " " + reasons());
             if (hide) {
@@ -924,26 +1323,36 @@ public class PadAccessibilityService extends AccessibilityService {
             }
         }
         if (!hide && !boardHidden) adjustForIme();
+        if (obstructionChanged) syncCollapsedTouchProxy();
+        syncPadKeyProxy();
     }
 
-    /** 只有实际撞到输入法才往上让；本来就悬在键盘上方时原样不动。 */
+    /**
+     * 输入法避让只看实际画出来的手柄（不是包含透明边的窗口）：
+     *  - 可见边缘没有碰到键盘：完全不动；
+     *  - 有交集：只上移到手柄下缘与键盘上缘对齐，不额外留缝；
+     *  - 键盘变矮时回落到刚好不相交的最低位置，但不会低于键盘弹出前的位置。
+     * 键盘关闭后回到原来的位置。
+     */
     private void adjustForIme() {
         if (!attached || padLp == null || pad == null || collapsed) return;
-        int gap = (int) dp(8);
+        float density = getResources().getDisplayMetrics().density;
+        float visibleR = PadView.visibleRadiusPx(PadPrefs.style(this),
+                padLp.width, padLp.height, density);
+        float visibleBottomOffset = padLp.height / 2f + visibleR;
         if (winIme && imeTop > 0) {
-            int limit = imeTop - gap;
-            if (padLp.y + padLp.height > limit) {
-                if (!imeDocked) {
-                    imeSavedX = padLp.x;
-                    imeSavedY = padLp.y;
-                    imeDocked = true;
-                }
-                int ny = Math.max((int) dp(4), limit - padLp.height);
-                if (ny != padLp.y) {
-                    padLp.y = ny;
-                    try { wm.updateViewLayout(pad, padLp); } catch (Exception ignored) { }
-                    Logs.w(this, "svc", "ime dock up y=" + ny + " imeTop=" + imeTop);
-                }
+            if (!imeDocked) {
+                if (padLp.y + visibleBottomOffset <= imeTop) return;
+                imeSavedX = padLp.x;
+                imeSavedY = padLp.y;
+                imeDocked = true;
+            }
+            int edgeY = Math.round(imeTop - visibleBottomOffset);
+            int ny = Math.max(0, Math.min(imeSavedY, edgeY));
+            if (ny != padLp.y) {
+                padLp.y = ny;
+                try { wm.updateViewLayout(pad, padLp); } catch (Exception ignored) { }
+                Logs.w(this, "svc", "ime align y=" + ny + " imeTop=" + imeTop);
             }
         } else if (!winIme && imeDocked) {
             imeDocked = false;
@@ -953,16 +1362,30 @@ public class PadAccessibilityService extends AccessibilityService {
             clampPad(false);
             Logs.w(this, "svc", "ime closed, restore pad");
         }
+        syncPadKeyProxy();
+    }
+
+    private void scheduleFullscreenHide(long delayMs) {
+        handler.removeCallbacks(fullscreenHideCheck);
+        if (delayMs > 0) handler.postDelayed(fullscreenHideCheck, delayMs);
     }
 
     private boolean shouldHide(List<AccessibilityWindowInfo> ws) {
         scanWindows(ws);
+        // 全屏/游戏统一用「状态栏窗口消失或压成 0 高」判定
+        boolean fullscreenWanted = (PadPrefs.hideScene(this, 3) || PadPrefs.hideScene(this, 4))
+                && winFullscreen();
+        if (!fullscreenWanted) {
+            fullscreenHideSince = 0;
+            scheduleFullscreenHide(0);
+        } else if (fullscreenHideSince == 0) {
+            fullscreenHideSince = SystemClock.uptimeMillis();
+        }
+
         if (screenOff && PadPrefs.hideScene(this, 0)) return true;
         if (keyguardLocked() && PadPrefs.hideScene(this, 0)) return true;
         if (shadeOpen && PadPrefs.hideScene(this, 2)) return true;
         if (PadPrefs.hideScene(this, 1) && winIme) return true;
-        // 全屏/游戏统一用「状态栏窗口消失或压成 0 高」判定
-        if ((PadPrefs.hideScene(this, 3) || PadPrefs.hideScene(this, 4)) && winFullscreen()) return true;
         if (PadPrefs.hideScene(this, 5)) {
             java.util.Set<String> listed = PadPrefs.hiddenApps(this);
             if (PadPrefs.appListWhitelist(this)) {
@@ -974,6 +1397,18 @@ public class PadAccessibilityService extends AccessibilityService {
             } else if (listed.contains(foregroundPkg)) {
                 return true;
             }
+        }
+
+        if (fullscreenWanted) {
+            int delaySec = PadPrefs.fullscreenHideDelaySec(this);
+            if (delaySec <= 0) return true;
+            long now = SystemClock.uptimeMillis();
+            long remain = fullscreenHideSince + delaySec * 1000L - now;
+            if (remain > 0) {
+                scheduleFullscreenHide(remain);
+                return false;
+            }
+            return true;
         }
         return false;
     }
@@ -1035,7 +1470,6 @@ public class PadAccessibilityService extends AccessibilityService {
         @Override public void onPadDragStart() {
             // 进入挪板态（任意位置按住解锁）
             padDragging = false;
-            suppressNextTap = false;
             Logs.w(PadAccessibilityService.this, "svc", "pad drag start");
         }
 
@@ -1061,12 +1495,6 @@ public class PadAccessibilityService extends AccessibilityService {
             flickMode = false;
             gestureStartCursorX = cursorX;
             gestureStartCursorY = cursorY;
-            if (collapsed) {
-                // 与上游一致：碰到靠边收起的小手柄就立即展开，并吃掉这次唤醒抬手，
-                // 避免展开后又在光标处误点一下。
-                suppressNextTap = true;
-                setCollapsed(false);
-            }
             handler.removeCallbacks(idleHide);
         }
 
@@ -1089,28 +1517,25 @@ public class PadAccessibilityService extends AccessibilityService {
         }
         @Override public void onMove(float dx, float dy) {
             if (systemObstructed || boardHidden) return;
-            suppressNextTap = false;
-            if (moveCount++ % 25 == 0)
+            if (moveCount++ % 25 == 0 && Logs.isEnabled(PadAccessibilityService.this)) {
                 Logs.w(PadAccessibilityService.this, "svc", "move d=" + (int)dx+","+(int)dy);
+            }
             float k = PadPrefs.speed(PadAccessibilityService.this);
             if (injecting || pressing) {
                 k *= PadPrefs.holdDragSpeedPct(PadAccessibilityService.this) / 100f;
             }
             cursorX += dx*k; cursorY += dy*k;
-            int w = screenW(), h = screenH(); float half = cursorSizePx/2f;
-            cursorX = Math.max(half, Math.min(cursorX, w-half));
-            cursorY = Math.max(half, Math.min(cursorY, h-half));
+            clampCursor();
             // 直连拖动期间系统自己画拖拽影子，光标不抢戏。
             if (injecting) injectMove();
             else if (!flickMode) showCursor();
             scheduleIdleHide();
         }
         @Override public void onClick() {
-            if (suppressNextTap) { suppressNextTap = false; return; }
             if (systemObstructed || boardHidden) return;
             if (collapsed) {
                 // 闲置收起后，点一下小摇杆即展开唤回；不把这一下注入到下层应用。
-                setCollapsed(false);
+                setCollapsed(false, true);
                 scheduleIdleHide();
                 return;
             }
@@ -1124,7 +1549,6 @@ public class PadAccessibilityService extends AccessibilityService {
         }
         @Override public void onPressStart() {
             if (systemObstructed || boardHidden) return;
-            suppressNextTap = false;
             pressStartCursorX = cursorX;
             pressStartCursorY = cursorY;
             pressCursorSaved = true;
@@ -1162,7 +1586,6 @@ public class PadAccessibilityService extends AccessibilityService {
 
         @Override public void onQuickSwipe(float dx, float dy, float speedDp) {
             if (systemObstructed || boardHidden) return;
-            suppressNextTap = false;
             Logs.w(PadAccessibilityService.this, "svc", "quick swipe dir="
                     + String.format(java.util.Locale.US, "%.2f,%.2f", dx, dy)
                     + " speed=" + Math.round(speedDp));
@@ -1188,18 +1611,30 @@ public class PadAccessibilityService extends AccessibilityService {
             clampPad(false);
         }
         @Override public void onPadDragEnd() {
+            if (padLp == null) {
+                padDragging = false;
+                adjustForIme();
+                return;
+            }
+            boolean moved = padDragging
+                    && Math.hypot(padLp.x - padDragStartX, padLp.y - padDragStartY) >= dp(2f);
+            if (moved) {
+                clampPad(true);
+                if (imeDocked) {
+                    // 只有真正拖动了板，才把新位置作为键盘收起后的落点。
+                    imeSavedX = padLp.x;
+                    imeSavedY = padLp.y;
+                }
+            } else if (padDragging) {
+                // 长按成立后手指只抖了不到 2dp：还原，不算挪板，不写临时位置。
+                padLp.x = padDragStartX;
+                padLp.y = padDragStartY;
+                try { wm.updateViewLayout(pad, padLp); } catch (Exception ignored) { }
+            }
             padDragging = false;
-            clampPad(true);
-            if (imeDocked && padLp != null) {
-                // 用户在键盘上方手动挪板后，以新位置作为键盘收起后的落点。
-                imeSavedX = padLp.x;
-                imeSavedY = padLp.y;
-            }
             adjustForIme();
-            if (padLp != null) {
-                Logs.w(PadAccessibilityService.this, "svc",
-                        "pad drag end at " + padLp.x + "," + padLp.y);
-            }
+            Logs.w(PadAccessibilityService.this, "svc",
+                    "pad drag end at " + padLp.x + "," + padLp.y + " moved=" + moved);
         }
     };
 
@@ -1242,7 +1677,16 @@ public class PadAccessibilityService extends AccessibilityService {
     }
 
     private void setPadTouchable(boolean touchable) {
-        if (padLp == null || pad == null) return;
+        if (padKeyProxy != null && padKeyLp != null) {
+            int flags = padKeyLp.flags;
+            int next = touchable ? (flags & ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                    : (flags | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+            if (next == flags) return;
+            padKeyLp.flags = next;
+            try { wm.updateViewLayout(padKeyProxy, padKeyLp); } catch (Exception ignored) { }
+            return;
+        }
+        if (padLp == null || pad == null || collapsed) return;
         int flags = padLp.flags;
         int next = touchable ? (flags & ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
                 : (flags | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
@@ -1493,6 +1937,7 @@ public class PadAccessibilityService extends AccessibilityService {
             if (s.padLp == null || !s.collapsed) return;
             s.collapsedPos((int) s.dp(PadPrefs.sizeDp(s)));
             try { s.wm.updateViewLayout(s.pad, s.padLp); } catch (Exception ignored) { }
+            s.syncCollapsedTouchProxy();
         });
     }
 
@@ -1513,6 +1958,16 @@ public class PadAccessibilityService extends AccessibilityService {
         });
     }
 
+    /** 只刷新屏幕光标；样式和透明度改变时立即生效，不重建窗口。 */
+    static void refreshCursorAppearance(Context c) {
+        PadAccessibilityService s = instance;
+        if (s == null || s.cursorDot == null) return;
+        s.cursorDot.setCursorStyle(PadPrefs.cursorStyle(c));
+        s.cursorDot.setCursorOpacity(PadPrefs.cursorOpacityPercent(c));
+        s.clampCursor();
+        s.positionCursor();
+    }
+
     /** 只更新板的外观，不重建所有窗口。 */
     static void refreshAppearance(Context c) {
         PadAccessibilityService s = instance;
@@ -1524,6 +1979,8 @@ public class PadAccessibilityService extends AccessibilityService {
             try { s.wm.updateViewLayout(s.pad, s.padLp); } catch (Exception ignored) { }
         }
         s.clampPad(false);
+        s.syncCollapsedTouchProxy();
+        s.syncPadKeyProxy();
     }
 
     static boolean serviceEnabled(Context c) {

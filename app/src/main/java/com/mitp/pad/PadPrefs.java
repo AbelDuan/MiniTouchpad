@@ -84,12 +84,18 @@ public final class PadPrefs {
     public static void setSpeedProgress(Context c, int v) { put(c, "speed", v); }
 
     /** 触控板直径 dp。 */
-    public static int sizeDp(Context c) { return sp(c).getInt("size", 193); }
+    /** 运行日志开关；默认关闭，关闭时不写文件并跳过高频日志字符串构造。 */
+    public static boolean logsEnabled(Context c) {
+        return sp(c).getBoolean("logs_enabled", false);
+    }
+    public static void setLogsEnabled(Context c, boolean v) { put(c, "logs_enabled", v); }
+
+    public static int sizeDp(Context c) { return sp(c).getInt("size", 166); }
     public static void setSizeDp(Context c, int v) { put(c, "size", v); }
 
     /** 不透明度 20~95。 */
     public static int alphaPercent(Context c) {
-        return Math.max(10, Math.min(100, sp(c).getInt("alpha", 20)));
+        return Math.max(10, Math.min(100, sp(c).getInt("alpha", 17)));
     }
     public static void setAlphaPercent(Context c, int v) { put(c, "alpha", v); }
 
@@ -103,7 +109,7 @@ public final class PadPrefs {
     }
     public static void setStyle(Context c, int v) { put(c, "style", v); }
 
-    public static int edgeRevealPercent(Context c) { return sp(c).getInt("edge_reveal", 19); }
+    public static int edgeRevealPercent(Context c) { return sp(c).getInt("edge_reveal", 30); }
     public static void setEdgeRevealPercent(Context c, int v) { put(c, "edge_reveal", v); }
 
     public static int padX(Context c) { return sp(c).getInt("pad_x", Integer.MIN_VALUE); }
@@ -229,6 +235,14 @@ public final class PadPrefs {
     public static int collapseSeconds(Context c) { return sp(c).getInt("collapse_sec", 10); }
     public static void setCollapseSeconds(Context c, int v) { put(c, "collapse_sec", v); }
 
+    /** 进入全屏/游戏全屏后延迟多久再隐藏（秒）；0=立即，默认 5 秒。 */
+    public static int fullscreenHideDelaySec(Context c) {
+        return Math.max(0, Math.min(30, sp(c).getInt("fullscreen_hide_delay", 5)));
+    }
+    public static void setFullscreenHideDelaySec(Context c, int v) {
+        put(c, "fullscreen_hide_delay", Math.max(0, Math.min(30, v)));
+    }
+
     // ------------------------------------------- 长按唤醒（evdev 旁路，不拦截触摸）
     /** 是否启用从触摸设备旁路读取来实现长按唤醒。 */
     public static boolean evdevWakeEnabled(Context c) { return sp(c).getBoolean("evdev_on", false); }
@@ -246,9 +260,22 @@ public final class PadPrefs {
     public static int cursorSpeedPct(Context c) { return sp(c).getInt("cursor_speed", 250); }
     public static void setCursorSpeedPct(Context c, int v) { put(c, "cursor_speed", v); }
 
+    /** 光标样式：0 经典实心，1 冰透玻璃，2 墨色鼠标箭头。 */
+    public static int cursorStyle(Context c) {
+        return Math.max(0, Math.min(CursorView.STYLE_COUNT - 1,
+                sp(c).getInt("cursor_style", CursorView.STYLE_CLASSIC)));
+    }
+    public static void setCursorStyle(Context c, int v) { put(c, "cursor_style", v); }
+
+    /** 光标整体透明度 20~100%。 */
+    public static int cursorOpacityPercent(Context c) {
+        return Math.max(20, Math.min(100, sp(c).getInt("cursor_alpha", 66)));
+    }
+    public static void setCursorOpacityPercent(Context c, int v) { put(c, "cursor_alpha", v); }
+
     /** 外圈环透明度（百分比），与内圈摇杆帽分开调。 */
     public static int ringAlphaPercent(Context c) {
-        return Math.max(10, Math.min(100, sp(c).getInt("ring_alpha", 100)));
+        return Math.max(10, Math.min(100, sp(c).getInt("ring_alpha", 50)));
     }
     public static void setRingAlphaPercent(Context c, int v) { put(c, "ring_alpha", v); }
 
@@ -297,26 +324,26 @@ public final class PadPrefs {
      * 服务端同时乘上正常光标的灵敏度，保证长按拖动不会只有普通移动一半速度。
      */
     public static int holdDragSpeedPct(Context c) {
-        return Math.max(40, Math.min(300, sp(c).getInt("hold_drag_pct", 100)));
+        return Math.max(40, Math.min(300, sp(c).getInt("hold_drag_pct", 140)));
     }
     public static void setHoldDragSpeedPct(Context c, int v) {
         put(c, "hold_drag_pct", Math.max(40, Math.min(300, v)));
     }
 
     /** 瞬间滑动最小位移 dp。 */
-    public static int flickDistDp(Context c) { return sp(c).getInt("flick_dp", 40); }
+    public static int flickDistDp(Context c) { return sp(c).getInt("flick_dp", 30); }
     public static void setFlickDistDp(Context c, int v) { put(c, "flick_dp", v); }
 
     /** 左右快速滑动单独用更短的最小距离；上下仍沿用 flickDistDp。 */
     public static int flickDistHorizontalDp(Context c) {
-        return sp(c).getInt("flick_dp_h", 30);
+        return sp(c).getInt("flick_dp_h", 20);
     }
     public static void setFlickDistHorizontalDp(Context c, int v) {
         put(c, "flick_dp_h", v);
     }
 
-    /** 瞬间滑动最小松手速度 dp/s。 */
-    public static int flickVelDp(Context c) { return sp(c).getInt("flick_vel", 824); }
+    /** 快速扫动的过程峰值速度门槛 dp/s。 */
+    public static int flickVelDp(Context c) { return sp(c).getInt("flick_vel", 732); }
     public static void setFlickVelDp(Context c, int v) { put(c, "flick_vel", v); }
 
     // ------------------------------------------------------------ 快速滑动
@@ -328,7 +355,7 @@ public final class PadPrefs {
 
     /** 快速滑动注入的滑动距离，单位 dp。 */
     public static int quickSwipeDistanceDp(Context c) {
-        return sp(c).getInt("quick_swipe_distance", 181);
+        return sp(c).getInt("quick_swipe_distance", 292);
     }
     public static void setQuickSwipeDistanceDp(Context c, int v) {
         put(c, "quick_swipe_distance", Math.max(40, Math.min(520, v)));
@@ -339,7 +366,7 @@ public final class PadPrefs {
      * 不参与位移计算，方便用户把“滑多远”和“甩多快”分开调。
      */
     public static int quickSwipeStrength(Context c) {
-        return Math.max(1, Math.min(10, sp(c).getInt("quick_swipe_strength", 6)));
+        return Math.max(1, Math.min(10, sp(c).getInt("quick_swipe_strength", 3)));
     }
     public static void setQuickSwipeStrength(Context c, int v) {
         put(c, "quick_swipe_strength", Math.max(1, Math.min(10, v)));

@@ -20,6 +20,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.ArrayAdapter;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -40,6 +41,9 @@ public class MainActivity extends Activity {
             "立体 · 中心小摇杆", "透明按钮", "立体 · 双环"
     };
     private View styleRow;
+    private View cursorStyleRow;
+    private CursorView cursorPreview;
+    private TextView cursorPreviewSummary;
     private TextView tvPosSummary;
     private ScrollView scrollRoot;
 
@@ -253,12 +257,16 @@ public class MainActivity extends Activity {
                 PadPrefs.tapDrag(this), v -> PadPrefs.setTapDrag(this, v)));
         c.addView(Ui.seekRow(this, "按住拖动效率", "%", 40, 300,
                 PadPrefs.holdDragSpeedPct(this), v -> PadPrefs.setHoldDragSpeedPct(this, v)));
-        c.addView(Ui.seekRow(this, "外圈挪板解锁", "ms", 1000, 5000,
+        c.addView(Ui.seekRow(this, "长按挪板解锁", "ms", 1000, 5000,
                 PadPrefs.padDragUnlockMs(this),
                 v -> PadPrefs.setPadDragUnlockMs(this, v)));
-        c.addView(Ui.note(this, "按住约 0.2 秒后直接在光标处按下，之后移动就是系统原生拖拽，"
-                + "松手才抬起。移动/点击/按住/拖选只认中间摇杆的实际范围；"
-                + "透明过渡区不触发。外圈仍保留长按挪板功能，不变。"));
+        c.addView(Ui.note(this, "按住约 0.2 秒后在光标处按下，移动即系统原生拖拽。"
+                + "按住可见摇杆（显示外圈时也可按住可见外圈）约 2 秒挪板：未明显移动才解锁；"
+                + "解锁后移动整块板。内圈在解锁前仍可正常操作内容。"));
+        c.addView(Ui.note(this, "触摸只在可见摇杆范围内生效；透明边、方形窗口角和键盘上的触摸"
+                + "会原样交给下层应用或系统，不再被悬浮板拦截。"));
+        c.addView(Ui.note(this, "键盘弹出时，只在可见手柄与键盘相交时上移到两者边缘对齐，"
+                + "不额外留空；键盘变矮会回落到刚好不相交的位置，关闭后回到原来的位置。"));
 
         c.addView(subHeader("闲置贴边"));
         c.addView(Ui.switchRow(this, "闲置自动贴边",
@@ -276,7 +284,8 @@ public class MainActivity extends Activity {
                 v -> { PadPrefs.setEdgeRevealPercent(this, v);
                        PadAccessibilityService.previewEdgeReveal(this); }));
         c.addView(Ui.note(this, "闲置后贴到最近的左右边缘，只露出设定比例的可见圆；"
-                + "点一下立即展开，回到贴边前的位置与透明度。"));
+                + "点按或朝屏幕内轻扫立即展开，回到贴边前的位置与透明度；上下拖动可移动收起图标，"
+                + "但不会改变点击展开后的位置。收起时只有图标上下各留约一成高度的触摸区，其他侧边区域不受影响。"));
         root.addView(c);
     }
 
@@ -294,15 +303,166 @@ public class MainActivity extends Activity {
                 PadPrefs.alphaPercent(this),
                 v -> { PadPrefs.setAlphaPercent(this, v);
                        PadAccessibilityService.refreshAppearance(this); }));
-        c.addView(Ui.seekRow(this, "外环透明度（立体双环）", "%", 10, 100,
+        c.addView(Ui.seekRow(this, "外环相对透明度（立体双环）", "%", 10, 100,
                 PadPrefs.ringAlphaPercent(this),
                 v -> { PadPrefs.setRingAlphaPercent(this, v);
                        PadAccessibilityService.refreshAppearance(this); }));
         c.addView(Ui.note(this, "透明按钮是一整个圆的透明按钮，边缘只有一点阴影；"
-                + "立体双环的内圈已放大，外圈只是窄边；中心小摇杆是默认形态。"));
+                + "立体双环的内圈已放大，外圈只是窄边；中心小摇杆是默认形态。"
+                + "整体「透明度」会同时带动外环一起变淡，这个外环滑块只在整体之上再微调。"));
         c.addView(Ui.note(this, "闲置贴边的位置、露出比例在「2 · 移动…」卡片里设置；"
                 + "贴边不算完全隐藏，不会清掉临时位置。"));
+
+        c.addView(subHeader("光标"));
+        c.addView(buildCursorPreviewRow());
+        cursorStyleRow = Ui.clickRow(this, "光标样式",
+                cursorStyleSummary(PadPrefs.cursorStyle(this)), this::chooseCursorStyle);
+        c.addView(cursorStyleRow);
+        c.addView(Ui.seekRow(this, "光标透明度", "%", 20, 100,
+                PadPrefs.cursorOpacityPercent(this),
+                v -> {
+                    PadPrefs.setCursorOpacityPercent(this, v);
+                    PadAccessibilityService.refreshCursorAppearance(this);
+                    updateCursorPreview();
+                }));
+        c.addView(Ui.note(this, "光标只保留经典实心、冰透玻璃和墨色鼠标箭头三种；"
+                + "墨色箭头是自绘矢量，点击热点在尖端。"
+                + "光标透明度会连同描边、高光和阴影一起变化。"));
         root.addView(c);
+    }
+
+    private static String cursorStyleSummary(int style) {
+        return CursorView.STYLE_LABELS[style] + " · " + CursorView.STYLE_NOTES[style];
+    }
+
+    /** 深色底上的光标预览，玻璃高光在浅色卡片上不明显。 */
+    private View buildCursorPreviewRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, (int) dp(6), 0, (int) dp(4));
+
+        FrameLayout tile = new FrameLayout(this);
+        int tileSize = (int) dp(62);
+        tile.setBackground(Ui.round(0xFF1D222C, 14, this));
+        row.addView(tile, new LinearLayout.LayoutParams(tileSize, tileSize));
+
+        cursorPreview = new CursorView(this);
+        cursorPreview.setCursorStyle(PadPrefs.cursorStyle(this));
+        cursorPreview.setCursorOpacity(PadPrefs.cursorOpacityPercent(this));
+        int cursorSize = (int) dp(42);
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(cursorSize, cursorSize);
+        cp.gravity = Gravity.CENTER;
+        tile.addView(cursorPreview, cp);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tl.leftMargin = (int) dp(14);
+        row.addView(texts, tl);
+
+        TextView title = new TextView(this);
+        title.setText("光标预览");
+        title.setTextColor(Ui.TEXT);
+        title.setTextSize(15);
+        texts.addView(title);
+
+        cursorPreviewSummary = new TextView(this);
+        cursorPreviewSummary.setTextColor(Ui.SUB);
+        cursorPreviewSummary.setTextSize(12);
+        texts.addView(cursorPreviewSummary);
+        updateCursorPreview();
+        return row;
+    }
+
+    private void updateCursorPreview() {
+        if (cursorPreview != null) {
+            cursorPreview.setCursorStyle(PadPrefs.cursorStyle(this));
+            cursorPreview.setCursorOpacity(PadPrefs.cursorOpacityPercent(this));
+        }
+        if (cursorPreviewSummary != null) {
+            cursorPreviewSummary.setText(CursorView.STYLE_LABELS[PadPrefs.cursorStyle(this)]
+                    + " · " + PadPrefs.cursorOpacityPercent(this) + "%");
+        }
+    }
+
+    private void chooseCursorStyle() {
+        final int current = PadPrefs.cursorStyle(this);
+        final int opacity = PadPrefs.cursorOpacityPercent(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        int listPad = (int) dp(10);
+        list.setPadding(listPad, (int) dp(4), listPad, listPad);
+
+        final AlertDialog[] holder = new AlertDialog[1];
+        for (int i = 0; i < CursorView.STYLE_COUNT; i++) {
+            final int style = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding((int) dp(8), (int) dp(6), (int) dp(8), (int) dp(6));
+            row.setBackground(Ui.round(style == current ? 0xFFEAF2FF : Color.TRANSPARENT,
+                    12, this));
+
+            FrameLayout tile = new FrameLayout(this);
+            int tileSize = (int) dp(52);
+            tile.setBackground(Ui.round(0xFF1D222C, 12, this));
+            row.addView(tile, new LinearLayout.LayoutParams(tileSize, tileSize));
+            CursorView preview = new CursorView(this);
+            preview.setCursorStyle(style);
+            preview.setCursorOpacity(opacity);
+            int cursorSize = (int) dp(34);
+            FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(cursorSize, cursorSize);
+            pl.gravity = Gravity.CENTER;
+            tile.addView(preview, pl);
+
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            tl.leftMargin = (int) dp(12);
+            row.addView(texts, tl);
+            TextView name = new TextView(this);
+            name.setText(CursorView.STYLE_LABELS[style]);
+            name.setTextColor(Ui.TEXT);
+            name.setTextSize(15);
+            texts.addView(name);
+            TextView note = new TextView(this);
+            note.setText(CursorView.STYLE_NOTES[style]);
+            note.setTextColor(Ui.SUB);
+            note.setTextSize(12);
+            texts.addView(note);
+
+            if (style == current) {
+                TextView check = new TextView(this);
+                check.setText("✓");
+                check.setTextColor(Ui.ACCENT);
+                check.setTextSize(20);
+                row.addView(check);
+            }
+            row.setOnClickListener(v -> {
+                PadPrefs.setCursorStyle(this, style);
+                PadAccessibilityService.refreshCursorAppearance(this);
+                setRowSubtitle(cursorStyleRow, cursorStyleSummary(style));
+                updateCursorPreview();
+                if (holder[0] != null) holder[0].dismiss();
+            });
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = (int) dp(2);
+            rlp.bottomMargin = (int) dp(2);
+            list.addView(row, rlp);
+        }
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        holder[0] = new AlertDialog.Builder(this)
+                .setTitle("光标样式")
+                .setView(scroll)
+                .setNegativeButton("取消", null)
+                .create();
+        holder[0].show();
     }
 
     /** 4 · 位置记忆。 */
@@ -372,7 +532,7 @@ public class MainActivity extends Activity {
         c.addView(Ui.switchRow(this, "锁屏 / 熄屏", null, PadPrefs.hideScene(this, 0),
                 v -> setScene(0, v)));
         c.addView(Ui.switchRow(this, "输入法弹出时隐藏",
-                "关闭时会在重叠时自动上移到键盘上方 8dp；本来在上方则不跳动", PadPrefs.hideScene(this, 1),
+                "关闭时只有可见手柄与键盘相交才贴边对齐；不碰键盘不动，关闭后回原位", PadPrefs.hideScene(this, 1),
                 v -> setScene(1, v)));
         c.addView(Ui.switchRow(this, "通知栏 / 控制中心", null, PadPrefs.hideScene(this, 2),
                 v -> setScene(2, v)));
@@ -380,6 +540,10 @@ public class MainActivity extends Activity {
                 v -> setScene(3, v)));
         c.addView(Ui.switchRow(this, "游戏全屏", null, PadPrefs.hideScene(this, 4),
                 v -> setScene(4, v)));
+        c.addView(Ui.seekRow(this, "全屏隐藏延迟", "s", 0, 30,
+                PadPrefs.fullscreenHideDelaySec(this),
+                v -> PadPrefs.setFullscreenHideDelaySec(this, v)));
+        c.addView(Ui.note(this, "进入全屏视频或游戏全屏后，等待设定秒数再隐藏；默认 5 秒，0 秒为立即隐藏。"));
         c.addView(Ui.clickRow(this, "应用名单（黑名单 / 白名单）",
                 "搜索 · 系统应用筛选 · 只列有界面应用", this::chooseHiddenApps));
         root.addView(c);
@@ -395,7 +559,14 @@ public class MainActivity extends Activity {
                         Uri.parse("package:" + getPackageName())));
             } catch (Exception e) { toast("请到系统设置里手动找到本应用"); }
         }));
-        c.addView(Ui.clickRow(this, "运行日志", "反馈问题用", this::showLog));
+        c.addView(Ui.switchRow(this, "启用运行日志",
+                "默认关闭；关闭时不写调试日志并跳过高频日志构造，降低后台开销",
+                PadPrefs.logsEnabled(this),
+                v -> {
+                    PadPrefs.setLogsEnabled(this, v);
+                    Logs.setEnabled(v);
+                }));
+        c.addView(Ui.clickRow(this, "运行日志", "反馈问题用（开启后才会记录）", this::showLog));
         c.addView(Ui.clickRow(this, "检查上游版本",
                 "查询 eosed/VirtualTouchpad 的最新 Release", this::checkUpstream));
         c.addView(Ui.clickRow(this, "关于与开源声明",

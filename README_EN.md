@@ -29,7 +29,7 @@ foldables as well (Xiaomi MIX Fold / HyperOS first).
 ## Installation
 
 1. Download the APK from [Releases](../../releases) and install it
-   - The current release is **v3.2.3**. If you installed v1.0 or a debug
+   - The current release is **v3.2.9**. If you installed v1.0 or a debug
      build before, **uninstall it first** — a different signature cannot overwrite; v1.1 and later upgrade
      in place
 2. Open the app; it asks for the accessibility permission on first launch. This is required: drawing over
