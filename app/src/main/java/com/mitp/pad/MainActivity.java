@@ -296,7 +296,7 @@ public class MainActivity extends Activity {
         styleRow = Ui.clickRow(this, "外观样式", STYLE_LABELS[PadPrefs.style(this)],
                 this::chooseStyle);
         c.addView(styleRow);
-        c.addView(Ui.seekRow(this, "悬浮板尺寸", "dp", 100, 240,
+        c.addView(Ui.seekRow(this, "悬浮板尺寸", "dp", 60, 500,
                 PadPrefs.sizeDp(this), v -> PadPrefs.setSizeDp(this, v),
                 v -> PadAccessibilityService.applyEnabled(this)));
         c.addView(Ui.seekRow(this, "透明度", "%", 10, 100,
@@ -318,6 +318,13 @@ public class MainActivity extends Activity {
         cursorStyleRow = Ui.clickRow(this, "光标样式",
                 cursorStyleSummary(PadPrefs.cursorStyle(this)), this::chooseCursorStyle);
         c.addView(cursorStyleRow);
+        c.addView(Ui.seekRow(this, "光标尺寸", "dp", 10, 96,
+                PadPrefs.cursorSizeDp(this),
+                v -> {
+                    PadPrefs.setCursorSizeDp(this, v);
+                    PadAccessibilityService.refreshCursorAppearance(this);
+                    updateCursorPreview();
+                }));
         c.addView(Ui.seekRow(this, "光标透明度", "%", 20, 100,
                 PadPrefs.cursorOpacityPercent(this),
                 v -> {
@@ -327,6 +334,7 @@ public class MainActivity extends Activity {
                 }));
         c.addView(Ui.note(this, "光标只保留经典实心、冰透玻璃和墨色鼠标箭头三种；"
                 + "墨色箭头是自绘矢量，点击热点在尖端。"
+                + "光标尺寸独立于悬浮板，范围 10–96dp；"
                 + "光标透明度会连同描边、高光和阴影一起变化。"));
         root.addView(c);
     }
@@ -380,10 +388,18 @@ public class MainActivity extends Activity {
         if (cursorPreview != null) {
             cursorPreview.setCursorStyle(PadPrefs.cursorStyle(this));
             cursorPreview.setCursorOpacity(PadPrefs.cursorOpacityPercent(this));
+            int previewDp = Math.max(10, Math.min(54, PadPrefs.cursorSizeDp(this)));
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) cursorPreview.getLayoutParams();
+            if (lp != null) {
+                lp.width = (int) dp(previewDp);
+                lp.height = (int) dp(previewDp);
+                cursorPreview.setLayoutParams(lp);
+            }
         }
         if (cursorPreviewSummary != null) {
             cursorPreviewSummary.setText(CursorView.STYLE_LABELS[PadPrefs.cursorStyle(this)]
-                    + " · " + PadPrefs.cursorOpacityPercent(this) + "%");
+                    + " · " + PadPrefs.cursorOpacityPercent(this) + "%"
+                    + " · " + PadPrefs.cursorSizeDp(this) + "dp");
         }
     }
 

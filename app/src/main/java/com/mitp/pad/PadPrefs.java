@@ -90,8 +90,13 @@ public final class PadPrefs {
     }
     public static void setLogsEnabled(Context c, boolean v) { put(c, "logs_enabled", v); }
 
-    public static int sizeDp(Context c) { return sp(c).getInt("size", 166); }
-    public static void setSizeDp(Context c, int v) { put(c, "size", v); }
+    /** 悬浮板/摇杆整体尺寸：60–500dp；中心小摇杆的可见内圈约为窗口的 38%。 */
+    public static int sizeDp(Context c) {
+        return Math.max(60, Math.min(500, sp(c).getInt("size", 166)));
+    }
+    public static void setSizeDp(Context c, int v) {
+        put(c, "size", Math.max(60, Math.min(500, v)));
+    }
 
     /** 不透明度 20~95。 */
     public static int alphaPercent(Context c) {
@@ -266,6 +271,26 @@ public final class PadPrefs {
                 sp(c).getInt("cursor_style", CursorView.STYLE_CLASSIC)));
     }
     public static void setCursorStyle(Context c, int v) { put(c, "cursor_style", v); }
+
+    /** 旧版没有独立光标尺寸时按触控板 15% 显示；首次迁移沿用当时的显示大小。 */
+    private static int legacyCursorSizeDp(Context c) {
+        return Math.max(10, Math.min(96, Math.round(sizeDp(c) * 0.15f)));
+    }
+
+    /** 光标尺寸单独设置（dp），一旦迁移保存就不再跟随悬浮板尺寸缩放。 */
+    public static int cursorSizeDp(Context c) {
+        return Math.max(10, Math.min(96,
+                sp(c).getInt("cursor_size", legacyCursorSizeDp(c))));
+    }
+    public static void setCursorSizeDp(Context c, int v) {
+        put(c, "cursor_size", Math.max(10, Math.min(96, v)));
+    }
+    /** 在创建光标窗口时把旧版推导值落成独立偏好；之后改板尺寸不会影响光标。 */
+    public static void ensureCursorSize(Context c) {
+        SharedPreferences s = sp(c);
+        if (s.contains("cursor_size")) return;
+        s.edit().putInt("cursor_size", legacyCursorSizeDp(c)).commit();
+    }
 
     /** 光标整体透明度 20~100%。 */
     public static int cursorOpacityPercent(Context c) {

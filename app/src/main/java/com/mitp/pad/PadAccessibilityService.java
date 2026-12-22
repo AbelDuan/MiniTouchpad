@@ -362,12 +362,13 @@ public class PadAccessibilityService extends AccessibilityService {
     private void removeWin(View v) { if (v != null) { try { wm.removeView(v); } catch (Exception ignored) { } } }
 
     private void addCursorWindow() {
+        PadPrefs.ensureCursorSize(this);
         cursorRoot = new FrameLayout(this);
         cursorRoot.setClipChildren(false);
         cursorDot = new CursorView(this);
         cursorDot.setCursorStyle(PadPrefs.cursorStyle(this));
         cursorDot.setCursorOpacity(PadPrefs.cursorOpacityPercent(this));
-        int size = Math.max((int) dp(10), (int)(dp(PadPrefs.sizeDp(this)) * 0.15f));
+        int size = Math.max(1, (int) dp(PadPrefs.cursorSizeDp(this)));
         cursorSizePx = size;
         cursorRoot.addView(cursorDot, new FrameLayout.LayoutParams(size, size));
         cursorLp = new WindowManager.LayoutParams(size, size,
@@ -1974,14 +1975,34 @@ public class PadAccessibilityService extends AccessibilityService {
         });
     }
 
-    /** 只刷新屏幕光标；样式和透明度改变时立即生效，不重建窗口。 */
+    /** 只刷新屏幕光标；样式、尺寸和透明度改变时立即生效，不重建窗口。 */
     static void refreshCursorAppearance(Context c) {
         PadAccessibilityService s = instance;
         if (s == null || s.cursorDot == null) return;
+        int size = Math.max(1, (int) s.dp(PadPrefs.cursorSizeDp(c)));
+        if (size != s.cursorSizePx) s.resizeCursor(size);
         s.cursorDot.setCursorStyle(PadPrefs.cursorStyle(c));
         s.cursorDot.setCursorOpacity(PadPrefs.cursorOpacityPercent(c));
         s.clampCursor();
         s.positionCursor();
+    }
+
+    /** 光标窗口本身就是绘制尺寸；独立调节时同步改子视图和窗口大小。 */
+    private void resizeCursor(int size) {
+        if (cursorDot == null || cursorRoot == null || cursorLp == null) return;
+        cursorSizePx = size;
+        FrameLayout.LayoutParams child = (FrameLayout.LayoutParams) cursorDot.getLayoutParams();
+        if (child != null) {
+            child.width = size;
+            child.height = size;
+            cursorDot.setLayoutParams(child);
+        }
+        cursorLp.width = size;
+        cursorLp.height = size;
+        try { wm.updateViewLayout(cursorRoot, cursorLp); } catch (Exception ignored) { }
+        cursorDot.invalidate();
+        clampCursor();
+        positionCursor();
     }
 
     /** 只更新板的外观，不重建所有窗口。 */
