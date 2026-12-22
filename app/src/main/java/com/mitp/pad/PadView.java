@@ -658,9 +658,12 @@ class PadView extends View {
                         // 去掉 -0.0 和余弦在 45° 附近的浮点毛刺，日志/测试更好读。
                         if (Math.abs(ux) < 1e-5f) ux = 0f;
                         if (Math.abs(uy) < 1e-5f) uy = 0f;
-                        float speedDp = Math.max((float) Math.hypot(vx, vy) / density,
-                                flickPeakSpeedDp);
-                        if (listener != null) listener.onQuickSwipe(ux, uy, speedDp);
+                        long activeMs = flickMoveStartTime > 0
+                                ? Math.max(1L, e.getEventTime() - flickMoveStartTime)
+                                : Math.max(1L, e.getEventTime() - downTime);
+                        float avgSpeedDp = (float) Math.hypot(ddx, ddy) / density
+                                * 1000f / activeMs;
+                        if (listener != null) listener.onQuickSwipe(ux, uy, avgSpeedDp);
                     }
                 } else if (!moved && maxDisp <= tapSlop
                         && e.getEventTime()-downTime <= TAP_MAX_MS) {

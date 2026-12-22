@@ -336,6 +336,14 @@ public final class PadPrefs {
     }
     public static void setTapDrag(Context c, boolean v) { put(c, "tap_drag", v); }
 
+    /** 按住拖到屏幕边缘并保持时，继续沿该方向拖动（不限制在屏幕边缘）。 */
+    public static boolean edgeScrollEnabled(Context c) {
+        return sp(c).getBoolean("edge_scroll_on", false);
+    }
+    public static void setEdgeScrollEnabled(Context c, boolean v) {
+        put(c, "edge_scroll_on", v);
+    }
+
     /** 直连注入移动帧率。 */
     public static int injectHz(Context c) {
         return Math.max(30, Math.min(240, sp(c).getInt("inject_hz", 120)));
@@ -373,10 +381,10 @@ public final class PadPrefs {
 
     /** 整体滑动灵敏度（%）：同时作用于快速滑动距离/力度和按住拖动的移动距离。 */
     public static int swipeSensitivityPct(Context c) {
-        return Math.max(50, Math.min(200, sp(c).getInt("swipe_sensitivity", 100)));
+        return Math.max(20, Math.min(300, sp(c).getInt("swipe_sensitivity", 100)));
     }
     public static void setSwipeSensitivityPct(Context c, int v) {
-        put(c, "swipe_sensitivity", Math.max(50, Math.min(200, v)));
+        put(c, "swipe_sensitivity", Math.max(20, Math.min(300, v)));
     }
 
     // ------------------------------------------------------------ 快速滑动

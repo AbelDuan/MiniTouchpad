@@ -216,11 +216,11 @@ public class MainActivity extends Activity {
                 v -> PadPrefs.setCursorDeadzoneDp(this, v)));
 
         c.addView(subHeader("滑动灵敏度"));
-        c.addView(Ui.seekRow(this, "滑动灵敏度", "%", 50, 200,
+        c.addView(Ui.seekRow(this, "滑动灵敏度", "%", 20, 300,
                 PadPrefs.swipeSensitivityPct(this),
                 v -> PadPrefs.setSwipeSensitivityPct(this, v)));
         c.addView(Ui.note(this, "统一调节快速滑动与按住拖动：滑得越快，移动距离越大；"
-                + "快速滑动还会缩短注入时间，等效力度更大。默认 100%，范围 50%–200%。"
+                + "快速滑动还会缩短注入时间，等效力度更大。默认 100%，范围 20%–300%。"
                 + "普通推光标由上面的「光标灵敏度」控制。"));
 
         c.addView(subHeader("快速滑动（8 方向）"));
@@ -248,8 +248,10 @@ public class MainActivity extends Activity {
         c.addView(Ui.note(this, "左右滑动用更短的判定距离；上下、斜向按主轴取对应距离。"
                 + "快速/瞬时扫动按峰值速度判定，极快短扫的最小距离可降到设置的一半；"
                 + "慢而匀速的推光标不走扫动。动作始终从触发起始时的光标位置开始。"
-                + "实际滑动长度和持续时间会按滑动速度与「滑动灵敏度」自动调整，"
-                + "距离/力度滑块是基础值。"));
+                + "触发后按「触控板上的扫动距离 ÷ 实际扫动时间」计算平均速度："
+                + "时间越短、速度越快，注入距离越长、注入时间越短（力度越大）；"
+                + "慢一些则距离更短。「基础滑动距离」「基础触发力度」在速度达到扫动峰值门槛时生效，"
+                + "再由「滑动灵敏度」整体放大或缩小。"));
 
         c.addView(subHeader("按住 / 长按 / 文字选择"));
         c.addView(Ui.switchRow(this, "Root 直连按住拖动",
@@ -265,6 +267,10 @@ public class MainActivity extends Activity {
         c.addView(Ui.switchRow(this, "点击后立即按住拖动",
                 "点击后在很短时间内再次按住，可直接拖选文字，模拟鼠标点击后拖选",
                 PadPrefs.tapDrag(this), v -> PadPrefs.setTapDrag(this, v)));
+        c.addView(Ui.switchRow(this, "边缘持续拖动",
+                "打开后，按住拖动到屏幕边缘并停住，会沿该边缘方向继续拖动；关闭则到达边缘就停下（需要 Root 直连按住拖动）",
+                PadPrefs.edgeScrollEnabled(this),
+                v -> PadPrefs.setEdgeScrollEnabled(this, v)));
         c.addView(Ui.seekRow(this, "按住拖动效率", "%", 40, 300,
                 PadPrefs.holdDragSpeedPct(this), v -> PadPrefs.setHoldDragSpeedPct(this, v)));
         c.addView(Ui.seekRow(this, "长按挪板解锁", "ms", 1000, 5000,

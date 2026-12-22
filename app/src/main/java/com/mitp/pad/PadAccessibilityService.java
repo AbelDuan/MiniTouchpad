@@ -109,6 +109,14 @@ public class PadAccessibilityService extends AccessibilityService {
     /** 本次按住开始时指针位置；按住拖动结束后回到这里（用户要求指针不留在拖拽终点）。 */
     private float pressStartCursorX, pressStartCursorY;
     private boolean pressCursorSaved;
+    /** 直连按住拖动的注入坐标；可越过屏幕边缘继续延伸。 */
+    private float pressInjectX, pressInjectY;
+    private boolean edgeScrollActive;
+    private float edgeScrollDirX, edgeScrollDirY;
+    private long edgeScrollReadyAt, edgeScrollLastTick;
+    private static final long EDGE_SCROLL_START_DELAY_MS = 150L;
+    private static final long EDGE_SCROLL_TICK_MS = 16L;
+    private static final float EDGE_SCROLL_SPEED_DP = 420f;
     private int cursorSizePx;
     private int moveCount;
     /** 上次真正派发了点击的时间，用于衔接“点击后立即按住拖动”。 */
@@ -1256,6 +1264,7 @@ public class PadAccessibilityService extends AccessibilityService {
     private void hideBoard(String reason) {
         if (boardHidden) return;
         boardHidden = true;
+        resetEdgeScroll();
         Logs.w(this, "svc", "hide board: " + reason);
         if (pad != null) pad.setVisibility(View.INVISIBLE);
         if (cursorDot != null) cursorDot.setVisibility(View.INVISIBLE);
@@ -1498,6 +1507,7 @@ public class PadAccessibilityService extends AccessibilityService {
         @Override public void onTouchDown() {
             gestureActive = true;
             pressSpeedFilteredDp = 0f;
+            resetEdgeScroll();
             flickMode = false;
             gestureStartCursorX = cursorX;
             gestureStartCursorY = cursorY;
@@ -1511,6 +1521,7 @@ public class PadAccessibilityService extends AccessibilityService {
         @Override public void onTouchUp() {
             gestureActive = false;
             pressSpeedFilteredDp = 0f;
+            resetEdgeScroll();
             flickMode = false;      // 保持隐藏，等下次手势再决定
             // 每次抬手都重新开始闲置计时：取消触摸、误触、没成立的按等等
             // 不产生 onClick/onMove 的路径也不会让“闲置收起”永远不再触发。
@@ -1539,11 +1550,18 @@ public class PadAccessibilityService extends AccessibilityService {
                 k *= PadPrefs.holdDragSpeedPct(PadAccessibilityService.this) / 100f;
                 k *= gestureSpeedGain(pressSpeedFilteredDp, pressRef);
             }
-            cursorX += dx*k; cursorY += dy*k;
+            float stepX = dx * k, stepY = dy * k;
+            if (injecting) {
+                pressInjectX += stepX;
+                pressInjectY += stepY;
+            }
+            cursorX += stepX; cursorY += stepY;
             clampCursor();
             // 直连拖动期间系统自己画拖拽影子，光标不抢戏。
-            if (injecting) injectMove();
-            else if (!flickMode) showCursor();
+            if (injecting) {
+                injectMove();
+                updateEdgeScroll();
+            } else if (!flickMode) showCursor();
             scheduleIdleHide();
         }
         @Override public void onClick() {
@@ -1568,6 +1586,9 @@ public class PadAccessibilityService extends AccessibilityService {
             pressStartCursorX = cursorX;
             pressStartCursorY = cursorY;
             pressCursorSaved = true;
+            pressInjectX = cursorX;
+            pressInjectY = cursorY;
+            resetEdgeScroll();
             showCursor();
             if (PadPrefs.pressDrag(PadAccessibilityService.this) && InjectorClient.ready()) {
                 // 上游 v2.0.0：真 DOWN，随后每帧 MOVE，松手才 UP。
@@ -1797,17 +1818,18 @@ public class PadAccessibilityService extends AccessibilityService {
         long now = SystemClock.uptimeMillis();
         if (now - lastInjectMove < injectIntervalMs()) return;
         lastInjectMove = now;
-        InjectorClient.touch(android.view.MotionEvent.ACTION_MOVE, cursorX, cursorY);
+        InjectorClient.touch(android.view.MotionEvent.ACTION_MOVE, pressInjectX, pressInjectY);
     }
 
     /** 服务拆窗口/停用时补一条 UP，否则系统会一直以为有手指按着。 */
     private void releaseInject() {
+        resetEdgeScroll();
         if (!injecting) return;
         injecting = false;
-        InjectorClient.touch(android.view.MotionEvent.ACTION_UP, cursorX, cursorY);
+        InjectorClient.touch(android.view.MotionEvent.ACTION_UP, pressInjectX, pressInjectY);
         endPadPassThrough();
         Logs.w(this, "svc", "press up (direct) at "
-                + Math.round(cursorX) + "," + Math.round(cursorY));
+                + Math.round(pressInjectX) + "," + Math.round(pressInjectY));
     }
 
     /** 拖选结束后把可见指针放回按住前的位置；拖拽事件本身已在终点 UP。 */
@@ -1824,6 +1846,85 @@ public class PadAccessibilityService extends AccessibilityService {
     private long injectIntervalMs() {
         return Math.max(4, 1000L / PadPrefs.injectHz(this));
     }
+
+    /** 可见光标到达屏幕边缘时，准备沿该方向继续注入拖动。 */
+    private void updateEdgeScroll() {
+        if (!injecting || !PadPrefs.edgeScrollEnabled(this)) {
+            resetEdgeScroll();
+            return;
+        }
+        int w = screenW(), h = screenH();
+        float margin = CursorView.isPointerStyle(PadPrefs.cursorStyle(this))
+                ? 0f : cursorSizePx / 2f;
+        boolean left = cursorX <= margin + 0.55f;
+        boolean right = cursorX >= w - margin - 0.55f;
+        boolean top = cursorY <= margin + 0.55f;
+        boolean bottom = cursorY >= h - margin - 0.55f;
+        if (!left && !right && !top && !bottom) {
+            resetEdgeScroll();
+            return;
+        }
+        float dx = left ? -1f : right ? 1f : 0f;
+        float dy = top ? -1f : bottom ? 1f : 0f;
+        float len = (float) Math.hypot(dx, dy);
+        edgeScrollDirX = dx / len;
+        edgeScrollDirY = dy / len;
+        if (!edgeScrollActive) {
+            edgeScrollActive = true;
+            edgeScrollRuntimeArmed = false;
+            edgeScrollReadyAt = SystemClock.uptimeMillis() + EDGE_SCROLL_START_DELAY_MS;
+            edgeScrollLastTick = 0L;
+            handler.removeCallbacks(edgeScrollTick);
+            handler.postDelayed(edgeScrollTick, EDGE_SCROLL_START_DELAY_MS);
+            Logs.w(this, "svc", "edge scroll arm dir=" + edgeScrollDirX + ","
+                    + edgeScrollDirY);
+        }
+    }
+
+    private boolean edgeScrollRuntimeArmed;
+
+    private void resetEdgeScroll() {
+        boolean was = edgeScrollActive;
+        edgeScrollActive = false;
+        edgeScrollRuntimeArmed = false;
+        edgeScrollDirX = 0f;
+        edgeScrollDirY = 0f;
+        handler.removeCallbacks(edgeScrollTick);
+        if (was) Logs.w(this, "svc", "edge scroll stop");
+    }
+
+    /** 手指停在边缘时继续把不可见的注入指针往外推，形成连续拖动。 */
+    private final Runnable edgeScrollTick = new Runnable() {
+        @Override public void run() {
+            if (!edgeScrollActive) return;
+            if (!injecting || !attached || boardHidden || systemObstructed
+                    || !PadPrefs.edgeScrollEnabled(PadAccessibilityService.this)) {
+                resetEdgeScroll();
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            if (now < edgeScrollReadyAt) {
+                handler.postDelayed(this, Math.max(1L, edgeScrollReadyAt - now));
+                return;
+            }
+            if (!edgeScrollRuntimeArmed) {
+                edgeScrollRuntimeArmed = true;
+                edgeScrollLastTick = now;
+                Logs.w(PadAccessibilityService.this, "svc", "edge scroll start dir="
+                        + edgeScrollDirX + "," + edgeScrollDirY);
+            }
+            long dt = Math.max(1L, Math.min(40L, now - edgeScrollLastTick));
+            edgeScrollLastTick = now;
+            float speedPx = dp(EDGE_SCROLL_SPEED_DP)
+                    * PadPrefs.swipeSensitivityPct(PadAccessibilityService.this) / 100f;
+            float step = speedPx * dt / 1000f;
+            pressInjectX += edgeScrollDirX * step;
+            pressInjectY += edgeScrollDirY * step;
+            InjectorClient.touch(android.view.MotionEvent.ACTION_MOVE,
+                    pressInjectX, pressInjectY);
+            handler.postDelayed(this, EDGE_SCROLL_TICK_MS);
+        }
+    };
 
     private void haptic() {
         try {
@@ -1866,6 +1967,17 @@ public class PadAccessibilityService extends AccessibilityService {
     }
 
     /**
+     * 快速滑动距离倍率：平均速度 = 触控板上的位移 / 实际扫动时间。
+     * 达到扫动峰值速度门槛时约为基础距离，越快越远，滑动灵敏度整体放大。
+     * 时间越短、同一段扫动距离产生的平均速度越高。
+     */
+    private float quickSwipeGain(float avgSpeedDp) {
+        float ratio = avgSpeedDp / Math.max(1f, PadPrefs.flickVelDp(this));
+        float sensitivity = PadPrefs.swipeSensitivityPct(this) / 100f;
+        return Math.max(0.35f, Math.min(4.0f, ratio * sensitivity));
+    }
+
+    /**
      * 快速滑动：从当前光标位置出发，沿 8 方向向量注入直线滑动。
      *
      * 距离由 quickSwipeDistanceDp 决定，力度由 quickSwipeStrength 映射到持续时间。
@@ -1876,7 +1988,7 @@ public class PadAccessibilityService extends AccessibilityService {
         final float startX = cursorX, startY = cursorY;
         int w = screenW(), h = screenH();
         float margin = dp(2);
-        float speedGain = gestureSpeedGain(speedDp, PadPrefs.flickVelDp(this));
+        float speedGain = quickSwipeGain(speedDp);
         float maxLen = dp(PadPrefs.quickSwipeDistanceDp(this)) * speedGain;
         float allowed = maxLen;
         if (ux > 0.0001f) allowed = Math.min(allowed, (w - margin - startX) / ux);
