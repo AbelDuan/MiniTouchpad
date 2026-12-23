@@ -12,7 +12,6 @@ import android.graphics.Shader;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.MotionEvent;
-import android.view.VelocityTracker;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 
@@ -133,14 +132,9 @@ class PadView extends View {
     private boolean collapsedMode;
     private boolean collapsedTouch;
     private boolean collapsedMoved;
-    /** 本次移动手势的峰值速度/滤波速度；用于区分瞬时扫动与较慢的匀速移光标。 */
+    /** 本次内容手势开始明显移动的时刻；只用于触发滑动后的注入速度换算。 */
     private long flickMoveStartTime;
-    private long flickSampleTime;
-    private long flickLastSampleTime;
-    private float flickPeakSpeedDp;
-    private float flickFilteredSpeedDp;
     private boolean multiFinger;
-    private VelocityTracker vt;
 
     PadView(Context c, int alphaPercent, int style) {
         super(c);
@@ -474,7 +468,6 @@ class PadView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
-        if (vt != null) vt.addMovement(e);
         if (collapsedMode) return handleCollapsedTouch(e);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
@@ -482,8 +475,6 @@ class PadView extends View {
                 boolean inEdge = !inKnob && onEdgeRing(e.getX(), e.getY());
                 // 中间摇杆之外、外圈挪板区之外的透明地带不接管任何触摸。
                 if (!inKnob && !inEdge) return false;
-                if (vt == null) vt = VelocityTracker.obtain();
-                vt.clear(); vt.addMovement(e);
                 multiFinger = false;
                 if (listener != null) listener.onTouchDown();
                 // 与上游一致：落指不藏光标，正常推光标全程可见。
@@ -498,10 +489,6 @@ class PadView extends View {
                 padHoldPending = true;
                 edgeTouch = inEdge;
                 flickMoveStartTime = 0L;
-                flickSampleTime = 0L;
-                flickLastSampleTime = 0L;
-                flickPeakSpeedDp = 0f;
-                flickFilteredSpeedDp = 0f;
                 leanTo(e.getX(), e.getY());
 
                 // 内圈手柄和外圈都可以长按挪板：按住约 2 秒、没有明显移动后，
@@ -574,12 +561,10 @@ class PadView extends View {
                         moved = true;
                         flickMoveStartTime = e.getEventTime();
                         handler.removeCallbacks(holdRunnable);
-                        recordFlickSample(dx, dy, e.getEventTime());
                         lastX = x; lastY = y;
                         if (listener != null) listener.onCursorShow();
                         return true;
                     }
-                    recordFlickSample(dx, dy, e.getEventTime());
                     // 防抖用「速度」而不是「位移累积」：位移累积会让慢速滑动变成
                     // 一卡一卡（要攒够阈值才动一次）。这里逐帧都提交，
                     // 只有瞬时速度低到像是手抖/静止噪声时才丢掉这一帧。
@@ -616,12 +601,6 @@ class PadView extends View {
             case MotionEvent.ACTION_CANCEL: {
                 handler.removeCallbacks(holdRunnable);
                 handler.removeCallbacks(padHoldRunnable);
-                float vx = 0f, vy = 0f;
-                if (vt != null) {
-                    vt.computeCurrentVelocity(1000);
-                    vx = vt.getXVelocity(); vy = vt.getYVelocity();
-                    vt.recycle(); vt = null;
-                }
                 boolean canceled = e.getActionMasked() == MotionEvent.ACTION_CANCEL;
                 boolean wasDragging = draggingPad, wasArmed = holdArmed;
                 boolean wasEdgeTouch = edgeTouch;
@@ -651,9 +630,8 @@ class PadView extends View {
                 } else if (moved) {
                     float ddx = e.getX() - downX, ddy = e.getY() - downY;
                     boolean flick = PadPrefs.quickSwipeEnabled(getContext())
-                            && isFlick(vx, vy, ddx, ddy,
-                            Math.max(1L, e.getEventTime() - downTime),
-                            e.getEventTime());
+                            && isFlick(ddx, ddy,
+                            Math.max(1L, e.getEventTime() - downTime));
                     if (!flick && listener != null) {
                         listener.onCursorShow();
                     }
@@ -688,53 +666,21 @@ class PadView extends View {
         return super.onTouchEvent(e);
     }
 
-    /** 记录一帧移动速度；仅用整段运动的峰值/平均值，不再要求松手瞬间仍然高速。 */
-    private void recordFlickSample(float dx, float dy, long time) {
-        long base = flickSampleTime > 0 ? flickSampleTime
-                : (flickLastSampleTime > 0 ? flickLastSampleTime : downTime);
-        long dt = Math.max(4L, time - base);
-        float inst = (float) Math.hypot(dx, dy) * 1000f / dt / density;
-        flickFilteredSpeedDp = flickFilteredSpeedDp <= 0f
-                ? inst : flickFilteredSpeedDp * 0.35f + inst * 0.65f;
-        flickPeakSpeedDp = Math.max(flickPeakSpeedDp,
-                Math.max(inst, flickFilteredSpeedDp));
-        flickSampleTime = time;
-        flickLastSampleTime = time;
-    }
-
     /**
-     * 快速/瞬时扫动判定，基于整段手势的速度峰值，而不是松手那一瞬间的速度：
-     *  - 最终位移达到门槛（极快短扫可降到设置的 50%）；
-     *  - 过程峰值速度达到设置的最小速度；
-     *  - 短促扫动（<=500ms 且峰值明显高于门槛）直接成立；否则平均速度也要达到门槛的 35%。
-     * 慢而匀速地推光标通常峰值不够或持续时间较长，不会被当成扫动。
+     * 只按触控时长判定：从落指到抬手不超过「短触滑动时长」，且最终位移超过
+     * 基本的拖拽位移门槛，就按快速滑动处理。超过这个时长后，即使滑得很快、
+     * 距离很远，也按光标移动处理，避免把快速长距离移光标误判成滑动。
+     * 纯点按没有进入 moved 分支，仍在 ACTION_UP 里按 click 处理。
      */
-    private boolean isFlick(float vx, float vy, float ddx, float ddy,
-                            long durationMs, long upTime) {
+    private boolean isFlick(float ddx, float ddy, long durationMs) {
         if (multiFinger) return false;
-        float distDp = (float) Math.hypot(ddx, ddy) / density;
-        boolean horizontal = Math.abs(ddx) >= Math.abs(ddy);
-        int minDist = horizontal ? PadPrefs.flickDistHorizontalDp(getContext())
-                : PadPrefs.flickDistDp(getContext());
-        float v = horizontal ? PadPrefs.flickVelHorizontalDp(getContext())
-                : PadPrefs.flickVelVerticalDp(getContext());
-        float finalSpeed = (float) Math.hypot(vx, vy) / density;
-        long activeMs = flickMoveStartTime > 0
-                ? Math.max(1L, upTime - flickMoveStartTime)
-                : Math.max(1L, durationMs);
-        float avg = distDp * 1000f / activeMs;
-        // 稍微超过触发速度的短促扫动也放宽到一半距离，避免“快但略短”被当成移光标。
-        boolean veryFast = flickPeakSpeedDp >= v * 1.05f;
-        boolean shortFast = veryFast && activeMs <= 500L;
-        float requiredDist = shortFast ? minDist * 0.5f : minDist;
-        boolean ok = distDp >= requiredDist
-                && flickPeakSpeedDp >= v
-                && (shortFast || avg >= v * 0.35f);
+        float distPx = (float) Math.hypot(ddx, ddy);
+        long limit = PadPrefs.shortTouchSwipeMs(getContext());
+        boolean ok = durationMs <= limit && distPx >= slop;
         if (Logs.isEnabled(getContext())) {
             Logs.w(getContext(), "flick", String.format(java.util.Locale.US,
-                    "dist=%.1f/%.1fdp peak=%.0f avg=%.0f final=%.0f active=%dms fast=%s -> %s",
-                    distDp, requiredDist, flickPeakSpeedDp, avg, finalSpeed, activeMs,
-                    shortFast ? "yes" : "no", ok ? "SWIPE" : "cursor"));
+                    "dist=%.1fdp dur=%dms limit=%dms -> %s",
+                    distPx / density, durationMs, limit, ok ? "SWIPE" : "cursor"));
         }
         return ok;
     }

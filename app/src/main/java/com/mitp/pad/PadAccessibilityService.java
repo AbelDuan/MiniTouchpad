@@ -2479,11 +2479,11 @@ public class PadAccessibilityService extends AccessibilityService {
 
     /**
      * 快速滑动距离倍率：平均速度 = 触控板上的位移 / 实际扫动时间。
-     * 达到扫动峰值速度门槛时约为基础距离，越快越远，滑动灵敏度整体放大。
+     * 以 650dp/s 为基准：越快越远，滑动灵敏度整体放大。
      * 时间越短、同一段扫动距离产生的平均速度越高。
      */
-    private float quickSwipeGain(float avgSpeedDp, float referenceDp) {
-        float ratio = avgSpeedDp / Math.max(1f, referenceDp);
+    private float quickSwipeGain(float avgSpeedDp) {
+        float ratio = avgSpeedDp / 650f;
         float sensitivity = PadPrefs.swipeSensitivityPct(this) / 100f;
         return Math.max(0.35f, Math.min(4.0f, ratio * sensitivity));
     }
@@ -2511,14 +2511,12 @@ public class PadAccessibilityService extends AccessibilityService {
         int w = screenW(), h = screenH();
         float margin = dp(2);
         boolean horizontal = Math.abs(ux) >= Math.abs(uy);
-        float refVel = horizontal ? PadPrefs.flickVelHorizontalDp(this)
-                : PadPrefs.flickVelVerticalDp(this);
         int baseDistanceDp = horizontal
                 ? PadPrefs.quickSwipeDistanceHorizontalDp(this)
                 : PadPrefs.quickSwipeDistanceVerticalDp(this);
         int speedPct = horizontal ? PadPrefs.quickSwipeSpeedHorizontalPct(this)
                 : PadPrefs.quickSwipeSpeedVerticalPct(this);
-        float speedGain = quickSwipeGain(speedDp, refVel);
+        float speedGain = quickSwipeGain(speedDp);
         float maxLen = dp(baseDistanceDp) * speedGain;
         float allowed = maxLen;
         if (ux > 0.0001f) allowed = Math.min(allowed, (w - margin - startX) / ux);

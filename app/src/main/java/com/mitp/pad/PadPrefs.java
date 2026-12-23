@@ -522,6 +522,17 @@ public final class PadPrefs {
     }
 
     /**
+     * 短接触发滑动的最大触控时长（ms）。从落指到抬手不超过该时长，
+     * 且已经产生指向性移动时，直接按快速滑动处理，不再要求常规距离/速度门槛。
+     */
+    public static int shortTouchSwipeMs(Context c) {
+        return Math.max(60, Math.min(500, sp(c).getInt("short_touch_swipe_ms", 200)));
+    }
+    public static void setShortTouchSwipeMs(Context c, int v) {
+        put(c, "short_touch_swipe_ms", Math.max(60, Math.min(500, v)));
+    }
+
+    /**
      * 快速滑动结束后光标停在哪里：
      * false = 回到触发起始点（旧版行为），true = 停在动作终点。
      */

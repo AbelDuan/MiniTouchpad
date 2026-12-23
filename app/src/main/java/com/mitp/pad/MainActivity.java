@@ -236,20 +236,12 @@ public class MainActivity extends Activity {
 
         c.addView(subHeader("快速滑动（8 方向）"));
         c.addView(Ui.switchRow(this, "启用快速滑动",
-                "按运动峰值速度判定；短促扫动可用一半的最小距离，不看松手瞬间速度",
+                "按触控时长判定：短于设定时长且产生指向性移动才触发；纯点按为点击",
                 PadPrefs.quickSwipeEnabled(this),
                 v -> PadPrefs.setQuickSwipeEnabled(this, v)));
-        c.addView(Ui.seekRow(this, "左右最小触发距离", "dp", 10, 80,
-                PadPrefs.flickDistHorizontalDp(this),
-                v -> PadPrefs.setFlickDistHorizontalDp(this, v)));
-        c.addView(Ui.seekRow(this, "上下最小触发距离", "dp", 14, 80,
-                PadPrefs.flickDistDp(this), v -> PadPrefs.setFlickDistDp(this, v)));
-        c.addView(Ui.seekRow(this, "左右触发速度", "dp/s", 400, 2000,
-                PadPrefs.flickVelHorizontalDp(this),
-                v -> PadPrefs.setFlickVelHorizontalDp(this, v)));
-        c.addView(Ui.seekRow(this, "上下触发速度", "dp/s", 400, 2000,
-                PadPrefs.flickVelVerticalDp(this),
-                v -> PadPrefs.setFlickVelVerticalDp(this, v)));
+        c.addView(Ui.seekRow(this, "短触滑动时长", "ms", 60, 500,
+                PadPrefs.shortTouchSwipeMs(this),
+                v -> PadPrefs.setShortTouchSwipeMs(this, v)));
         c.addView(Ui.seekRow(this, "左右滑动距离", "dp", 40, 520,
                 PadPrefs.quickSwipeDistanceHorizontalDp(this),
                 v -> PadPrefs.setQuickSwipeDistanceHorizontalDp(this, v)));
@@ -266,9 +258,11 @@ public class MainActivity extends Activity {
                 "关=回到触发起始位置；开=停在注入滑动终点",
                 PadPrefs.quickSwipeCursorAtEnd(this),
                 v -> PadPrefs.setQuickSwipeCursorAtEnd(this, v)));
-        c.addView(Ui.note(this, "「最小触发距离」「触发速度」只决定多快、多长算快速滑动；"
-                + "短促扫动峰值超过触发速度 5% 时，最小距离可降到设置的一半。"
-                + "短快滑偶尔变成移光标时，优先降低对应轴的最小触发距离或触发速度。"
+        c.addView(Ui.note(this, "是否触发只由触控时长决定：从落指到抬手不超过「短触滑动时长」"
+                + "且已经产生指向性移动时，按快速滑动处理；纯点按仍是点击。"
+                + "超过这个时长后，即使滑得很快、距离很远，也按光标移动处理，"
+                + "避免快速长距离移光标被误判成滑动。"
+                + "如果先停住等到「按住拖动触发延时」先发生，则进入拖动，不再按短触滑动处理。"
                 + "「滑动距离」「滑动速度」决定注入动作：速度 % 越高注入越快，100% 为默认；"
                 + "左右、上下独立，斜向按主轴取对应设置。"
                 + "实际距离/时长仍会按手指扫动速度与「滑动灵敏度」缩放，"

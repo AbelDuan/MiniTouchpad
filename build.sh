@@ -7,8 +7,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 KS_DIR=$HERE/keystore
 KS=$KS_DIR/minitp.jks
-VCODE=61
-VER=3.2.22
+VCODE=62
+VER=3.2.23
 OUT=$HERE/build
 SRC=$HERE/app/src/main
 
