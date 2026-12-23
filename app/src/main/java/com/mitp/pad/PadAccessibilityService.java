@@ -130,6 +130,13 @@ public class PadAccessibilityService extends AccessibilityService {
     private GestureDescription.StrokeDescription pressStroke;
 
     // ------------------------------------------------------------- lifecycles
+    @Override public void onCreate() {
+        super.onCreate();
+        // 系统可能在 onServiceConnected 之前派发配置变化（折叠/旋转），
+        // 这里必须先拿到 WindowManager，否则 measureW() 会空指针并让整个服务崩溃。
+        wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
@@ -265,7 +272,7 @@ public class PadAccessibilityService extends AccessibilityService {
 
     @Override public void onConfigurationChanged(android.content.res.Configuration nc) {
         super.onConfigurationChanged(nc);
-        rebuildIfResized();
+        if (wm != null) rebuildIfResized();
     }
 
     // ------------------------------------------------------------------ 尺寸
@@ -273,11 +280,13 @@ public class PadAccessibilityService extends AccessibilityService {
     private int screenH() { return lastH; }
 
     private int measureW() {
+        if (wm == null) return getResources().getDisplayMetrics().widthPixels;
         if (Build.VERSION.SDK_INT >= 30) return wm.getCurrentWindowMetrics().getBounds().width();
         DisplayMetrics dm = new DisplayMetrics(); wm.getDefaultDisplay().getRealMetrics(dm);
         return dm.widthPixels;
     }
     private int measureH() {
+        if (wm == null) return getResources().getDisplayMetrics().heightPixels;
         if (Build.VERSION.SDK_INT >= 30) return wm.getCurrentWindowMetrics().getBounds().height();
         DisplayMetrics dm = new DisplayMetrics(); wm.getDefaultDisplay().getRealMetrics(dm);
         return dm.heightPixels;
@@ -287,10 +296,14 @@ public class PadAccessibilityService extends AccessibilityService {
     }
     private void rebuild() { Logs.w(this,"svc","rebuild"); detach(); attach(); }
     private void rebuildIfResized() {
+        if (wm == null) return;
         refreshInsets();
         int w = measureW(), h = measureH();
         if (w == lastW && h == lastH) return;
-        lastW = w; lastH = h; rebuild();
+        lastW = w; lastH = h;
+        // 服务尚未连接完成时只记录新尺寸；等 onServiceConnected 统一挂载，
+        // 避免配置变化早于连接时提前 attach 或反复重建窗口。
+        if (attached) rebuild();
     }
     /**
      * 缓存导航栏高度。触控板窗口如果压到手势条上，系统会先吃掉边缘触摸，
@@ -298,6 +311,7 @@ public class PadAccessibilityService extends AccessibilityService {
      */
     private void refreshInsets() {
         int bottom = 0;
+        if (wm == null) return;
         try {
             if (Build.VERSION.SDK_INT >= 30) {
                 WindowInsets wi = wm.getCurrentWindowMetrics().getWindowInsets();

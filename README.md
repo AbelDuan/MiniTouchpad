@@ -4,7 +4,7 @@
 保留原作者署名、版权声明与完整许可证，在原有悬浮摇杆的基础上重做了手势、侧边联动、Root 保活与应用名单。
 
 - **本副本仓库**：<https://github.com/AbelDuan/MiniTouchpad>
-- **当前版本**：3.2.14（versionCode 53）
+- **当前版本**：3.2.15（versionCode 54）
 - **最低系统**：Android 8.0（API 26）
 - **构建目标**：Android 17 / API 37
 

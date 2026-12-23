@@ -1,5 +1,12 @@
 # 更新记录
 
+## 3.2.15
+
+- 修复无障碍服务在启动/配置变化时崩溃导致悬浮板完全消失的问题：WindowManager 在 onServiceConnected 之前可能为空，onConfigurationChanged 调 measureW() 触发 NullPointerException。
+- WindowManager 提前到 onCreate 初始化，并在配置变化、尺寸测量和 insets 读取处做空状态保护。
+- 服务尚未挂载时，配置变化只记录新尺寸，不再提前 attach 窗口，等 onServiceConnected 统一挂载。
+- 版本更新到 3.2.15（54）。
+
 ## 3.2.14
 
 - 边缘持续拖动从固定 16ms 定时器改为 Choreographer 帧回调，按屏幕 VSYNC 逐帧注入，自动匹配当前 60/120Hz 刷新率。
