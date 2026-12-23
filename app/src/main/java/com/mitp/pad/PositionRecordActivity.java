@@ -290,13 +290,6 @@ public class PositionRecordActivity extends Activity {
         preview.setSourceScreen(screenW, screenH);
         preview.setBottomLimit(bottomLimitPx);
         preview.setSaved(hasLeft, leftXf, leftYf, hasRight, rightXf, rightYf);
-        int collapsedLeft = PadPrefs.collapsedY(this, lkey);
-        int collapsedRight = PadPrefs.collapsedY(this, rkey);
-        // 兼容旧版只有“屏幕状态”而没有左右侧别的单槽记录；新数据始终按
-        // 屏幕状态 + 左右侧独立保存，与此页面的展开位置分类方式一致。
-        if (collapsedLeft < 0) collapsedLeft = PadPrefs.collapsedY(this, profile);
-        if (collapsedRight < 0) collapsedRight = PadPrefs.collapsedY(this, profile);
-        preview.setCollapsed(collapsedLeft, collapsedRight);
         preview.setAppearance(PadPrefs.style(this), PadPrefs.alphaPercent(this));
         selectSide(side, false);
 
@@ -371,18 +364,13 @@ public class PositionRecordActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("恢复当前状态默认")
                 .setMessage("会清除 " + ScreenProfile.label(profile)
-                        + " 的左侧、右侧录制位置和收起位置记忆，恢复默认位置。")
+                        + " 的左侧和右侧录制位置，恢复默认位置。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("恢复", (d, w) -> {
                     String lkey = ScreenProfile.withSide(profile, "left");
                     String rkey = ScreenProfile.withSide(profile, "right");
                     PadPrefs.clearProfilePosition(this, lkey);
                     PadPrefs.clearProfilePosition(this, rkey);
-                    PadPrefs.clearCollapsedY(this, lkey);
-                    PadPrefs.clearCollapsedY(this, rkey);
-                    // 同时清掉旧版按屏幕状态单槽存的收起位置，避免兼容读取又把它读回来。
-                    PadPrefs.clearCollapsedY(this, profile);
-                    PadAccessibilityService.clearCollapsedMemory();
                     PadPrefs.clearTempPosition(this);
                     hasLeft = PadPrefs.hasProfilePosition(this, lkey);
                     hasRight = PadPrefs.hasProfilePosition(this, rkey);
@@ -391,7 +379,6 @@ public class PositionRecordActivity extends Activity {
                     rightXf = hasRight ? PadPrefs.profileXf(this, rkey) : 0.80f;
                     rightYf = hasRight ? PadPrefs.profileYf(this, rkey) : 0.72f;
                     preview.setSaved(hasLeft, leftXf, leftYf, hasRight, rightXf, rightYf);
-                    preview.setCollapsed(-1, -1);
                     selectSide(side, true);
                     refreshSavedText();
                     Toast.makeText(this, "已恢复当前状态默认位置", Toast.LENGTH_SHORT).show();

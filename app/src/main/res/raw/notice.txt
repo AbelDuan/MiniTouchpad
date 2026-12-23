@@ -1,0 +1,18 @@
+Required Notice: Copyright (c) 2026 eosed
+https://github.com/eosed/VirtualTouchpad
+
+MiniTouchpad (迷你触控板) is a modified work based on eosed's
+VirtualTouchpad. The original project is dual-licensed:
+
+  - Noncommercial use: PolyForm Noncommercial License 1.0.0
+  - Commercial use: separate written permission from the original author
+
+The upstream project is source-available, not OSI-approved open source:
+its license restricts commercial use.
+
+This modified work keeps the original copyright notice, attribution,
+license text, and commercial-license notice. It does not claim the
+upstream project's name, icon, or branding as its own.
+
+Modification repository: https://github.com/AbelDuan/MiniTouchpad
+Upstream repository:     https://github.com/eosed/VirtualTouchpad

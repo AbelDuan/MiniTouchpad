@@ -280,9 +280,12 @@ public final class RootBridge {
     }
 
     /**
-     * 查询当前默认屏上处于 resumed 的应用任务数。普通全屏/双分屏通常是 1/2，
-     * 小米多分屏（3 个及以上的 stage）每个可见或离屏 stage 各有一条 resumed 记录。
-     * 查询只在用户把光标顶到左右边缘时调用一次，避免在触摸高频路径上跑 dumpsys。
+     * 查询当前默认屏上真正装载了任务的小米多分屏 stage 数。
+     *
+     * 不能数 dumpsys activity 的 topResumedActivity 缩进：多分屏下该行是 8 个
+     * 空格，普通全屏是 4 个空格；旧查询写成 4 个空格时在三分屏里恒为 0，
+     * 导致普通光标顶边永远不能进入布局移动。这里直接使用 WMSHELL dump 的
+     * stageOrder 状态，mActive 且 mHasRootTask 的 stage 才是有效 stage。
      */
     static int multipleSplitStageCount() {
         if (suPath == null && !isAvailable()) return 0;
@@ -290,7 +293,9 @@ public final class RootBridge {
         if (su == null) return 0;
         Process p = null;
         try {
-            String cmd = "dumpsys activity activities | grep -E '^Display #|^    topResumedActivity='";
+            String cmd = "wm shell dump | grep -E "
+                    + "'MultipleSplitRootTaskOrganizer DisplayId=|MultipleSplitActive=|"
+                    + "^[[:space:]]+mId: STAGE_'";
             p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
             if (!p.waitFor(3, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
@@ -298,22 +303,25 @@ public final class RootBridge {
             }
             if (p.exitValue() != 0) return 0;
             String out = readAll(p);
-            boolean display0 = false;
-            Set<String> tasks = new HashSet<>();
+            boolean inDisplay0 = false;
+            boolean active = false;
+            int stages = 0;
             for (String line : out.split("\n")) {
-                if (line.startsWith("Display #")) {
-                    display0 = line.startsWith("Display #0 ");
+                if (line.contains("MultipleSplitRootTaskOrganizer DisplayId=")) {
+                    if (inDisplay0) break;
+                    inDisplay0 = line.contains("DisplayId=0");
                     continue;
                 }
-                if (!display0 || !line.contains("topResumedActivity=")) continue;
-                int t = line.lastIndexOf(" t");
-                if (t < 0) continue;
-                String id = line.substring(t + 2).trim();
-                int sp = id.indexOf(' ');
-                if (sp >= 0) id = id.substring(0, sp);
-                if (!id.isEmpty()) tasks.add(id);
+                if (!inDisplay0) continue;
+                if (line.contains("MultipleSplitActive=")) {
+                    active = line.trim().endsWith("=true");
+                } else if (line.trim().startsWith("mId: STAGE_")
+                        && line.contains("mActive: true")
+                        && line.contains("mHasRootTask: true")) {
+                    stages++;
+                }
             }
-            return tasks.size();
+            return active ? stages : 0;
         } catch (Throwable t) {
             Log.w(TAG, "multipleSplitStageCount failed: " + t);
             return 0;

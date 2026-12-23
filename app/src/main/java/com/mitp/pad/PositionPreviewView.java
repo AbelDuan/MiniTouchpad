@@ -35,8 +35,6 @@ final class PositionPreviewView extends View {
     private float leftXf = 0.20f, leftYf = 0.72f;
     private float rightXf = 0.80f, rightYf = 0.72f;
     private boolean hasLeft, hasRight;
-    /** 收起半圆在真实屏幕上的纵向位置（像素）；-1=该侧未记忆。 */
-    private int collapsedLeftY = -1, collapsedRightY = -1;
     private boolean dragging;
     private float dragTouchX, dragTouchY, dragOffX, dragOffY;
     private Listener listener;
@@ -79,11 +77,6 @@ final class PositionPreviewView extends View {
     void setSaved(boolean hl, float lx, float ly, boolean hr, float rx, float ry) {
         hasLeft = hl; leftXf = clamp01(lx); leftYf = clamp01(ly);
         hasRight = hr; rightXf = clamp01(rx); rightYf = clamp01(ry);
-        invalidate();
-    }
-    void setCollapsed(int leftY, int rightY) {
-        collapsedLeftY = leftY;
-        collapsedRightY = rightY;
         invalidate();
     }
     void setAppearance(int newStyle, int alphaPct) {
@@ -157,10 +150,6 @@ final class PositionPreviewView extends View {
 
         if (hasLeft) drawGhost(c, leftXf, leftYf, "左", 0xFF60A5FA);
         if (hasRight) drawGhost(c, rightXf, rightYf, "右", 0xFFF59E0B);
-        // 位置录制页同时展示收起到左右侧边后的记忆位置；它们与展开位置一样，
-        // 由当前屏幕状态和左右侧别独立分类。
-        if (collapsedLeftY >= 0) drawCollapsed(c, true, collapsedLeftY);
-        if (collapsedRightY >= 0) drawCollapsed(c, false, collapsedRightY);
         drawPad(c, xf, yf);
     }
 
@@ -237,35 +226,6 @@ final class PositionPreviewView extends View {
         c.drawCircle(cx, cy, kr - dp(0.6f), p);
     }
 
-    private void drawCollapsed(Canvas c, boolean left, int yPx) {
-        // 演示板是真实屏幕的底部切片。若收起位置高于当前切片，就在顶部用 ↑
-        // 标明该侧确实还有一条更高的记忆位置，避免把它误画成实际位置。
-        float actualCy = screen.top + yPx - cropTopPx;
-        boolean above = actualCy < screen.top + dp(4);
-        float cy = Math.max(screen.top + dp(10),
-                Math.min(screen.bottom - dp(18), actualCy));
-        float r = Math.max(dp(12), radius * 0.62f);
-        RectF arc = new RectF(screen.left - r, cy - r, screen.left + r, cy + r);
-        if (!left) arc.offsetTo(screen.right - r, cy - r);
-        p.setShader(null);
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(withAlpha(0xFF34D399, 0.22f));
-        c.save();
-        c.clipRect(screen);
-        c.drawArc(arc,
-                left ? -90f : 90f, 180f, true, p);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(dp(1.4f));
-        p.setColor(withAlpha(0xFF34D399, 0.9f));
-        c.drawArc(arc,
-                left ? -90f : 90f, 180f, false, p);
-        c.restore();
-        text.setTextSize(Math.max(dp(9), r * 0.24f));
-        text.setColor(0xFF34D399);
-        float tx = left ? screen.left + r * 0.44f : screen.right - r * 0.44f;
-        c.drawText(above ? "收↑" : "收", tx,
-                cy + text.getTextSize() * 0.35f, text);
-    }
 
     private static int withAlpha(int color, float alpha) {
         int a = Math.max(0, Math.min(255, Math.round(255 * alpha)));

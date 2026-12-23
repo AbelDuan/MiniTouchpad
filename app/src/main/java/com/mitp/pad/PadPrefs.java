@@ -210,10 +210,6 @@ public final class PadPrefs {
     public static void setCollapsedY(Context c, String slot, int y) {
         put(c, "collapsed_y_" + slot, y);
     }
-    public static void clearCollapsedY(Context c, String slot) {
-        sp(c).edit().remove("collapsed_y_" + slot).commit();
-    }
-
     /** 上次 attach 时的屏幕状态；用来判断“内外屏/横竖屏切换”并清掉临时位置。 */
     public static String lastProfile(Context c) {
         return sp(c).getString("last_profile", "");

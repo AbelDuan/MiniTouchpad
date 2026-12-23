@@ -18,8 +18,13 @@ import java.util.ArrayDeque;
  */
 final class InjectorClient {
 
+    interface RawListener {
+        void onRaw(int session, boolean down, int x, int y, long timeUs);
+    }
+
     private static final Object LOCK = new Object();
     private static final Object QUEUE = new Object();
+    private static final Object WRITE = new Object();
 
     private static Context ctx;
     private static Process proc;
@@ -32,11 +37,24 @@ final class InjectorClient {
     private static float moveX, moveY;
     private static boolean hasMove;
     private static Thread worker;
+    private static volatile RawListener rawListener;
 
     private InjectorClient() {}
 
     static boolean ready() {
         synchronized (LOCK) { return out != null; }
+    }
+
+    static void setRawListener(RawListener l) {
+        rawListener = l;
+    }
+
+    static void startRawTracking(boolean inner, int session) {
+        writeLine("T 1 " + (inner ? "inner" : "outer") + " " + session);
+    }
+
+    static void stopRawTracking() {
+        writeLine("T 0");
     }
 
     /** 幂等启动。失败时保持未就绪，调用方自然退回无障碍手势。 */
@@ -87,9 +105,31 @@ final class InjectorClient {
     private static void drain(Process p, BufferedReader r) {
         try {
             String line;
-            while ((line = r.readLine()) != null) Logs.w(ctx, "inject", line);
+            while ((line = r.readLine()) != null) {
+                if (line.startsWith("R ")) {
+                    String[] parts = line.split(" ");
+                    RawListener l = rawListener;
+                    if (l != null && parts.length >= 6) {
+                        try {
+                            l.onRaw(Integer.parseInt(parts[1]), "1".equals(parts[2]),
+                                    Integer.parseInt(parts[3]), Integer.parseInt(parts[4]),
+                                    Long.parseLong(parts[5]));
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    continue;
+                }
+                Logs.w(ctx, "inject", line);
+            }
         } catch (Exception ignored) {
         } finally {
+            RawListener l = rawListener;
+            if (l != null) {
+                try {
+                    l.onRaw(0, false, 0, 0, 0L);
+                } catch (Exception ignored) {
+                }
+            }
             synchronized (LOCK) {
                 if (proc == p) {
                     proc = null;
@@ -155,8 +195,24 @@ final class InjectorClient {
         char op = action == MotionEvent.ACTION_DOWN ? 'D'
                 : action == MotionEvent.ACTION_UP ? 'U' : 'M';
         try {
-            o.write((op + " " + x + " " + y + "\n").getBytes(StandardCharsets.UTF_8));
-            o.flush();
+            synchronized (WRITE) {
+                o.write((op + " " + x + " " + y + "\n").getBytes(StandardCharsets.UTF_8));
+                o.flush();
+            }
+        } catch (Exception e) {
+            close();
+        }
+    }
+
+    private static void writeLine(String line) {
+        OutputStream o;
+        synchronized (LOCK) { o = out; }
+        if (o == null) return;
+        try {
+            synchronized (WRITE) {
+                o.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+                o.flush();
+            }
         } catch (Exception e) {
             close();
         }
