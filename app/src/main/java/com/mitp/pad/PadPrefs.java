@@ -203,12 +203,15 @@ public final class PadPrefs {
         DEFAULT_PROFILE_POS.put("inner_landscape_right", new float[]{0.8625212f, 0.61064595f});
     }
 
-    /** 收起侧边图标在本屏幕状态下的纵向位置（像素）；-1=未记忆。 */
-    public static int collapsedY(Context c, String profile) {
-        return sp(c).getInt("collapsed_y_" + profile, -1);
+    /** 收起侧边图标在本屏幕状态 + 左侧/右侧槽位下的纵向位置（像素）；-1=未记忆。 */
+    public static int collapsedY(Context c, String slot) {
+        return sp(c).getInt("collapsed_y_" + slot, -1);
     }
-    public static void setCollapsedY(Context c, String profile, int y) {
-        put(c, "collapsed_y_" + profile, y);
+    public static void setCollapsedY(Context c, String slot, int y) {
+        put(c, "collapsed_y_" + slot, y);
+    }
+    public static void clearCollapsedY(Context c, String slot) {
+        sp(c).edit().remove("collapsed_y_" + slot).commit();
     }
 
     /** 上次 attach 时的屏幕状态；用来判断“内外屏/横竖屏切换”并清掉临时位置。 */

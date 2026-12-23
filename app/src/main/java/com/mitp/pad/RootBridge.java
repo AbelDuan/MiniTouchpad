@@ -2,14 +2,19 @@ package com.mitp.pad;
 
 import android.content.Context;
 import android.content.ComponentName;
+import android.graphics.Rect;
 import android.provider.Settings;
 import android.util.Log;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Root 增强层（可选）。
@@ -53,6 +58,10 @@ public final class RootBridge {
 
     private static final long PROBE_TIMEOUT_SEC = 10;
     private static final long EXEC_TIMEOUT_SEC = 15;
+    private static final Pattern STAGE_BOUNDS_RE = Pattern.compile(
+            "stageBounds=\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]");
+    private static final Pattern ROOT_BOUNDS_RE = Pattern.compile(
+            "rootBounds=Rect\\((-?\\d+), (-?\\d+) - (-?\\d+), (-?\\d+)\\)");
 
     private static volatile String suPath;
     private static volatile Boolean cached;
@@ -311,5 +320,92 @@ public final class RootBridge {
         } finally {
             if (p != null) p.destroy();
         }
+    }
+
+    /**
+     * 从 WMSHELL dump 中找当前多分屏“下一屏”离屏 stage 的索引：
+     * leftSide=true 表示让布局向右移动、从左侧进入的 stage；false 表示右侧。
+     * 返回 -1 表示当前方向没有离屏 stage 或查询失败。
+     *
+     * 三指手势会和 Pad 上真实按住的手指同时进入 InputMonitor，指针数变成 4；
+     * 这里直接使用系统自带的 moveOffscreenStageToScreen，避免物理手指干扰。
+     */
+    static int multipleSplitOffscreenIndex(boolean leftSide) {
+        if (suPath == null && !isAvailable()) return -1;
+        String su = suPath;
+        if (su == null) return -1;
+        String cmd = "wm shell dump | grep -E "
+                + "'MultipleSplitRootTaskOrganizer DisplayId=|MultipleSplitActive=|"
+                + "offScreenSplitIndex=|stageBounds=|rootBounds='";
+        Process p = null;
+        try {
+            p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
+            if (!p.waitFor(3, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return -1;
+            }
+            if (p.exitValue() != 0) return -1;
+            String out = readAll(p);
+            boolean inDisplay0 = false;
+            boolean active = false;
+            List<Rect> bounds = new ArrayList<>();
+            Set<Integer> offscreen = new HashSet<>();
+            Rect root = null;
+            for (String line : out.split("\n")) {
+                if (line.contains("MultipleSplitRootTaskOrganizer DisplayId=")) {
+                    if (inDisplay0) break;
+                    inDisplay0 = line.contains("DisplayId=0");
+                    continue;
+                }
+                if (!inDisplay0) continue;
+                if (line.contains("MultipleSplitActive=")) {
+                    active = line.trim().endsWith("=true");
+                } else if (line.contains("offScreenSplitIndex=SPLIT_")) {
+                    int at = line.indexOf("SPLIT_") + 6;
+                    String num = line.substring(at).replaceAll("[^0-9].*$", "");
+                    if (!num.isEmpty()) offscreen.add(Integer.parseInt(num));
+                } else if (line.contains("stageBounds=")) {
+                    Matcher m = STAGE_BOUNDS_RE.matcher(line);
+                    if (m.find()) {
+                        bounds.add(new Rect(Integer.parseInt(m.group(1)),
+                                Integer.parseInt(m.group(2)),
+                                Integer.parseInt(m.group(3)),
+                                Integer.parseInt(m.group(4))));
+                    }
+                } else if (line.contains("rootBounds=")) {
+                    Matcher m = ROOT_BOUNDS_RE.matcher(line);
+                    if (m.find()) {
+                        root = new Rect(Integer.parseInt(m.group(1)),
+                                Integer.parseInt(m.group(2)),
+                                Integer.parseInt(m.group(3)),
+                                Integer.parseInt(m.group(4)));
+                    }
+                }
+            }
+            if (!active || root == null) return -1;
+            for (int index : offscreen) {
+                if (index < 0 || index >= bounds.size()) continue;
+                Rect r = bounds.get(index);
+                if (leftSide) {
+                    // 与系统 getTopLeftOffscreenStageIndex 的判定一致：
+                    // stage 横向跨过根布局的左边缘。
+                    if (r.left < root.left && r.right > root.left) return index;
+                } else {
+                    if (r.left < root.right && r.right > root.right) return index;
+                }
+            }
+            return -1;
+        } catch (Throwable t) {
+            Log.w(TAG, "multipleSplitOffscreenIndex failed: " + t);
+            return -1;
+        } finally {
+            if (p != null) p.destroy();
+        }
+    }
+
+    /** 让指定离屏 stage 进入屏幕（系统自带的单步移动/吸附动画）。 */
+    static boolean moveMultipleSplitStage(int index) {
+        if (index < 0) return false;
+        return exec("wm shell MultipleSplit moveOffscreenStageToScreen " + index);
     }
 }

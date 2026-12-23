@@ -274,19 +274,21 @@ public class MainActivity extends Activity {
                 "打开后，按住拖动到屏幕边缘并停住，会沿该边缘方向继续拖动；关闭则到达边缘就停下（需要 Root 直连按住拖动）",
                 PadPrefs.edgeScrollEnabled(this),
                 v -> PadPrefs.setEdgeScrollEnabled(this, v)));
-        c.addView(Ui.note(this, "光标放在多分屏分隔条上时，长按后的注入点会自动吸附到相邻窗口的分隔线中心，"
-                + "更容易稳定调整窗口比例。在≥3分屏里，光标顶到最左或最右侧并继续按住，"
-                + "会改为发出三指横滑来移动多分屏布局；抬起即停止。"));
+        c.addView(Ui.note(this, "在≥3分屏里，普通滑动光标顶到最左或最右侧后，"
+                + "只要还保持朝该侧的滑动趋势且没有松开或复位，就会开始移动多分屏布局；"
+                + "不需要额外按住拖动。停止滑动、反拉或抬手即停止。"
+                + "该行为由≥3分屏状态自动启用，不依赖上面的「边缘持续拖动」开关。"));
         c.addView(Ui.seekRow(this, "按住拖动效率", "%", 40, 300,
                 PadPrefs.holdDragSpeedPct(this), v -> PadPrefs.setHoldDragSpeedPct(this, v)));
-        c.addView(Ui.seekRow(this, "长按挪板解锁", "ms", 1000, 5000,
+        c.addView(Ui.seekRow(this, "长按挪板/收窗解锁", "ms", 1000, 5000,
                 PadPrefs.padDragUnlockMs(this),
                 v -> PadPrefs.setPadDragUnlockMs(this, v)));
         c.addView(Ui.note(this, "按住约 0.2 秒后在光标处按下，移动即系统原生拖拽。"
                 + "按住拖动距离会随手指滑动快慢和「滑动灵敏度」变化；"
                 + "「按住拖动效率」是基础倍率。"
                 + "按住可见摇杆（显示外圈时也可按住可见外圈）约 2 秒挪板：未明显移动才解锁；"
-                + "解锁后移动整块板。内圈在解锁前仍可正常操作内容。"));
+                + "解锁后移动整块板。内圈在解锁前仍可正常操作内容。"
+                + "侧边收起的半圆小窗也在长按到这个时长时先震动提示可移动，之后才能上下拖动。"));
         c.addView(Ui.note(this, "触摸只在可见摇杆范围内生效；透明边、方形窗口角和键盘上的触摸"
                 + "会原样交给下层应用或系统，不再被悬浮板拦截。"));
         c.addView(Ui.note(this, "键盘弹出时，只在可见手柄与键盘相交时上移到两者边缘对齐，"
@@ -308,8 +310,9 @@ public class MainActivity extends Activity {
                 v -> { PadPrefs.setEdgeRevealPercent(this, v);
                        PadAccessibilityService.previewEdgeReveal(this); }));
         c.addView(Ui.note(this, "闲置后贴到最近的左右边缘，只露出设定比例的可见圆；"
-                + "点按或朝屏幕内轻扫立即展开，回到贴边前的位置与透明度；上下拖动可移动收起图标，"
-                + "但不会改变点击展开后的位置。拖动后的位置会按当前内外屏状态和横竖方向记住。"
+                + "点按或朝屏幕内轻扫立即展开，回到贴边前的位置与透明度；长按解锁后上下拖动可移动收起图标，"
+                + "但不会改变点击展开后的位置。收起位置会按当前内外屏状态、横竖方向以及左侧/右侧分类记住，"
+                + "并显示在「位置录制」演示板上。"
                 + "收起时只有图标上下各留约一成高度的触摸区，其他侧边区域不受影响。"));
         root.addView(c);
     }
