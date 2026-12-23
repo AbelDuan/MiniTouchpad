@@ -32,6 +32,7 @@ import android.view.animation.DecelerateInterpolator;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.ArrayList;
 
 /**
  * 无障碍基础层（免 Root 完整可用）。
@@ -118,8 +119,20 @@ public class PadAccessibilityService extends AccessibilityService {
     private float edgeScrollDirX, edgeScrollDirY;
     private long edgeScrollReadyAt, edgeScrollLastFrameNs;
     private float edgeScrollSpeedPxPerSec;
+    /** ≥3 分屏边缘探索：暂停单指注入，改为三指横滑来移动多分屏布局。 */
+    private boolean layoutExploreActive;
+    private boolean layoutExploreGestureRunning;
+    private float layoutExploreSwipeDir;
+    private int layoutExploreSeq;
+    private int layoutExploreSwipeCount;
+    private volatile boolean multiSplitCheckDone = true;
+    private volatile int multiSplitStageCount;
+    private volatile int multiSplitCheckSeq;
     private static final long EDGE_SCROLL_START_DELAY_MS = 150L;
     private static final float EDGE_SCROLL_SPEED_DP = 420f;
+    private static final long LAYOUT_EXPLORE_SWIPE_MS = 320L;
+    private static final long LAYOUT_EXPLORE_GAP_MS = 260L;
+    private static final int LAYOUT_EXPLORE_MAX_SWIPES = 8;
     private int cursorSizePx;
     private int moveCount;
     /** 上次真正派发了点击的时间，用于衔接“点击后立即按住拖动”。 */
@@ -1569,6 +1582,12 @@ public class PadAccessibilityService extends AccessibilityService {
         }
         @Override public void onMove(float dx, float dy, float speedDp) {
             if (systemObstructed || boardHidden) return;
+            if (layoutExploreActive) {
+                // 已经进入多分屏布局探索：Pad 上的物理手指只负责判断还按着没有，
+                // 光标和三指手势由 layoutExplore 状态机接管。
+                scheduleIdleHide();
+                return;
+            }
             if (moveCount++ % 25 == 0 && Logs.isEnabled(PadAccessibilityService.this)) {
                 Logs.w(PadAccessibilityService.this, "svc", "move d=" + (int)dx+","+(int)dy);
             }
@@ -1628,6 +1647,7 @@ public class PadAccessibilityService extends AccessibilityService {
             pressCursorSaved = true;
             pressInjectX = cursorX;
             pressInjectY = cursorY;
+            snapPressToDivider();
             resetEdgeScroll();
             showCursor();
             if (PadPrefs.pressDrag(PadAccessibilityService.this) && InjectorClient.ready()) {
@@ -1649,6 +1669,13 @@ public class PadAccessibilityService extends AccessibilityService {
         }
 
         @Override public void onPressEnd() {
+            if (layoutExploreActive) {
+                stopLayoutExplore(true);
+                restorePressCursor();
+                showCursor();
+                scheduleIdleHide();
+                return;
+            }
             if (injecting) {
                 releaseInject();
                 restorePressCursor();
@@ -1863,6 +1890,7 @@ public class PadAccessibilityService extends AccessibilityService {
 
     /** 服务拆窗口/停用时补一条 UP，否则系统会一直以为有手指按着。 */
     private void releaseInject() {
+        if (layoutExploreActive) stopLayoutExplore(true);
         resetEdgeScroll();
         if (!injecting) return;
         injecting = false;
@@ -1885,6 +1913,102 @@ public class PadAccessibilityService extends AccessibilityService {
 
     private long injectIntervalMs() {
         return Math.max(4, 1000L / PadPrefs.injectHz(this));
+    }
+
+    /**
+     * 多分屏分隔条很窄，虚拟指针的中心只要差几像素就可能落到某一侧窗口里。
+     * 长按进入直连拖动前，把注入起点吸附到相邻两个应用窗口的交界中心；
+     * 只调整注入坐标，不改变可见光标和展开位置。
+     */
+    private void snapPressToDivider() {
+        if (!attached || systemObstructed || boardHidden) return;
+        List<AccessibilityWindowInfo> ws = safeWindows();
+        if (ws.isEmpty()) return;
+        int w = screenW(), h = screenH();
+        if (w <= 0 || h <= 0) return;
+        List<Rect> apps = new ArrayList<>();
+        for (AccessibilityWindowInfo wi : ws) {
+            if (wi == null || wi.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+            Rect b = new Rect();
+            wi.getBoundsInScreen(b);
+            if (b.width() < w * 0.12f || b.height() < h * 0.12f) continue;
+            apps.add(b);
+        }
+        if (apps.size() < 2) return;
+
+        float threshold = dp(18f);
+        float best = threshold;
+        float snapX = Float.NaN, snapY = Float.NaN;
+        // 左右并排的窗口（本机多分屏横屏的主要形态）。
+        for (int i = 0; i < apps.size(); i++) {
+            for (int j = i + 1; j < apps.size(); j++) {
+                Rect a = apps.get(i), b = apps.get(j);
+                if (a.height() < h * 0.5f || b.height() < h * 0.5f) continue;
+                Rect left = a.right <= b.left ? a : b;
+                Rect right = a.right <= b.left ? b : a;
+                int gap = right.left - left.right;
+                if (gap < -dp(4f) || gap > dp(28f)) continue;
+                int top = Math.max(left.top, right.top);
+                int bottom = Math.min(left.bottom, right.bottom);
+                if (bottom - top < Math.min(left.height(), right.height()) * 0.5f) continue;
+                if (cursorY < top - dp(8f) || cursorY > bottom + dp(8f)) continue;
+                float mid = (left.right + right.left) / 2f;
+                float d = Math.abs(cursorX - mid);
+                if (d < best) {
+                    best = d;
+                    snapX = mid;
+                    snapY = Float.NaN;
+                }
+            }
+        }
+        // 上下并排的窗口（竖屏旋转后可能出现）。
+        if (Float.isNaN(snapX)) {
+            for (int i = 0; i < apps.size(); i++) {
+                for (int j = i + 1; j < apps.size(); j++) {
+                    Rect a = apps.get(i), b = apps.get(j);
+                    if (a.width() < w * 0.5f || b.width() < w * 0.5f) continue;
+                    Rect topRect = a.bottom <= b.top ? a : b;
+                    Rect bottomRect = a.bottom <= b.top ? b : a;
+                    int gap = bottomRect.top - topRect.bottom;
+                    if (gap < -dp(4f) || gap > dp(28f)) continue;
+                    int left = Math.max(topRect.left, bottomRect.left);
+                    int right = Math.min(topRect.right, bottomRect.right);
+                    if (right - left < Math.min(topRect.width(), bottomRect.width()) * 0.5f) continue;
+                    if (cursorX < left - dp(8f) || cursorX > right + dp(8f)) continue;
+                    float mid = (topRect.bottom + bottomRect.top) / 2f;
+                    float d = Math.abs(cursorY - mid);
+                    if (d < best) {
+                        best = d;
+                        snapX = Float.NaN;
+                        snapY = mid;
+                    }
+                }
+            }
+        }
+        if (!Float.isNaN(snapX) || !Float.isNaN(snapY)) {
+            if (!Float.isNaN(snapX)) pressInjectX = snapX;
+            if (!Float.isNaN(snapY)) pressInjectY = snapY;
+            Logs.w(this, "svc", "press snap divider " + Math.round(pressInjectX)
+                    + "," + Math.round(pressInjectY));
+        }
+    }
+
+    private void beginMultiSplitCheck(boolean horizontal) {
+        final int seq = ++multiSplitCheckSeq;
+        if (!horizontal) {
+            multiSplitStageCount = 0;
+            multiSplitCheckDone = true;
+            return;
+        }
+        multiSplitCheckDone = false;
+        new Thread(() -> {
+            int count = RootBridge.multipleSplitStageCount();
+            if (seq == multiSplitCheckSeq) {
+                multiSplitStageCount = count;
+                multiSplitCheckDone = true;
+                Logs.w(this, "svc", "multiSplit stages=" + count);
+            }
+        }, "mtp-msplit").start();
     }
 
     /** 可见光标到达屏幕边缘时，准备沿该方向继续注入拖动。 */
@@ -1916,6 +2040,7 @@ public class PadAccessibilityService extends AccessibilityService {
             edgeScrollLastFrameNs = 0L;
             edgeScrollSpeedPxPerSec = dp(EDGE_SCROLL_SPEED_DP)
                     * PadPrefs.swipeSensitivityPct(this) / 100f;
+            beginMultiSplitCheck(Math.abs(edgeScrollDirX) > 0.9f);
             Choreographer.getInstance().removeFrameCallback(edgeScrollFrame);
             Choreographer.getInstance().postFrameCallback(edgeScrollFrame);
             Logs.w(this, "svc", "edge scroll arm dir=" + edgeScrollDirX + ","
@@ -1932,6 +2057,7 @@ public class PadAccessibilityService extends AccessibilityService {
         edgeScrollDirX = 0f;
         edgeScrollDirY = 0f;
         edgeScrollLastFrameNs = 0L;
+        multiSplitCheckSeq++;
         Choreographer.getInstance().removeFrameCallback(edgeScrollFrame);
         if (was) Logs.w(this, "svc", "edge scroll stop");
     }
@@ -1952,6 +2078,16 @@ public class PadAccessibilityService extends AccessibilityService {
             if (nowMs < edgeScrollReadyAt) {
                 Choreographer.getInstance().postFrameCallback(this);
                 return;
+            }
+            if (Math.abs(edgeScrollDirX) > 0.9f) {
+                if (!multiSplitCheckDone) {
+                    Choreographer.getInstance().postFrameCallback(this);
+                    return;
+                }
+                if (multiSplitStageCount >= 3) {
+                    startLayoutExplore(edgeScrollDirX);
+                    return;
+                }
             }
             if (!edgeScrollRuntimeArmed) {
                 edgeScrollRuntimeArmed = true;
@@ -1977,6 +2113,81 @@ public class PadAccessibilityService extends AccessibilityService {
             Choreographer.getInstance().postFrameCallback(this);
         }
     };
+
+    /**
+     * 进入多分屏布局探索：先松开直连单指，Pad 上的物理手指继续识别是否还按住；
+     * 随后反复发出三指横滑。左边缘继续推左 → 三指向右；右边缘继续推右 → 三指向左。
+     */
+    private void startLayoutExplore(float edgeDirX) {
+        resetEdgeScroll();
+        if (!injecting) return;
+        // 先结束光标处的直连单指，避免系统收到四根手指而拒绝三指布局手势。
+        InjectorClient.touch(android.view.MotionEvent.ACTION_UP, pressInjectX, pressInjectY);
+        injecting = false;
+        layoutExploreActive = true;
+        layoutExploreGestureRunning = false;
+        layoutExploreSwipeCount = 0;
+        layoutExploreSwipeDir = edgeDirX < 0f ? 1f : -1f;
+        layoutExploreSeq++;
+        handler.removeCallbacks(layoutExploreNext);
+        handler.postDelayed(layoutExploreNext, 80L);
+        Logs.w(this, "svc", "layout explore start swipeDir=" + layoutExploreSwipeDir);
+    }
+
+    private final Runnable layoutExploreNext = new Runnable() {
+        @Override public void run() {
+            if (layoutExploreActive) dispatchLayoutExploreSwipe(layoutExploreSeq);
+        }
+    };
+
+    private void dispatchLayoutExploreSwipe(final int seq) {
+        if (!layoutExploreActive || seq != layoutExploreSeq
+                || layoutExploreGestureRunning || !attached) return;
+        float w = screenW(), h = screenH();
+        if (w <= 0f || h <= 0f) return;
+        float dir = layoutExploreSwipeDir;
+        float startX = dir > 0f ? w * 0.35f : w * 0.65f;
+        float travel = dir * w * 0.30f;
+        float spread = w * 0.08f;
+        float[] xs = {startX - spread, startX, startX + spread};
+        float[] ys = {h * 0.45f, h * 0.50f, h * 0.55f};
+        GestureDescription.Builder builder = new GestureDescription.Builder();
+        for (int i = 0; i < 3; i++) {
+            Path p = new Path();
+            p.moveTo(xs[i], ys[i]);
+            p.lineTo(xs[i] + travel, ys[i]);
+            builder.addStroke(new GestureDescription.StrokeDescription(
+                    p, 0L, LAYOUT_EXPLORE_SWIPE_MS));
+        }
+        layoutExploreGestureRunning = true;
+        GestureResultCallback callback = new GestureResultCallback() {
+            private void finish(boolean cancelled) {
+                layoutExploreGestureRunning = false;
+                if (!layoutExploreActive || seq != layoutExploreSeq) return;
+                if (++layoutExploreSwipeCount >= LAYOUT_EXPLORE_MAX_SWIPES) return;
+                handler.removeCallbacks(layoutExploreNext);
+                handler.postDelayed(layoutExploreNext,
+                        cancelled ? 160L : LAYOUT_EXPLORE_GAP_MS);
+            }
+            @Override public void onCompleted(GestureDescription gesture) { finish(false); }
+            @Override public void onCancelled(GestureDescription gesture) { finish(true); }
+        };
+        if (!dispatchGesture(builder.build(), callback, handler)) {
+            layoutExploreGestureRunning = false;
+            if (++layoutExploreSwipeCount < LAYOUT_EXPLORE_MAX_SWIPES) {
+                handler.postDelayed(layoutExploreNext, 220L);
+            }
+        }
+    }
+
+    private void stopLayoutExplore(boolean releasePadTouch) {
+        if (!layoutExploreActive) return;
+        layoutExploreActive = false;
+        layoutExploreSeq++;
+        handler.removeCallbacks(layoutExploreNext);
+        if (releasePadTouch) endPadPassThrough();
+        Logs.w(this, "svc", "layout explore stop");
+    }
 
     private void haptic() {
         try {

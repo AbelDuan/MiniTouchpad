@@ -269,4 +269,47 @@ public final class RootBridge {
         } catch (Throwable ignored) { }
         return out.toString();
     }
+
+    /**
+     * 查询当前默认屏上处于 resumed 的应用任务数。普通全屏/双分屏通常是 1/2，
+     * 小米多分屏（3 个及以上的 stage）每个可见或离屏 stage 各有一条 resumed 记录。
+     * 查询只在用户把光标顶到左右边缘时调用一次，避免在触摸高频路径上跑 dumpsys。
+     */
+    static int multipleSplitStageCount() {
+        if (suPath == null && !isAvailable()) return 0;
+        String su = suPath;
+        if (su == null) return 0;
+        Process p = null;
+        try {
+            String cmd = "dumpsys activity activities | grep -E '^Display #|^    topResumedActivity='";
+            p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
+            if (!p.waitFor(3, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return 0;
+            }
+            if (p.exitValue() != 0) return 0;
+            String out = readAll(p);
+            boolean display0 = false;
+            Set<String> tasks = new HashSet<>();
+            for (String line : out.split("\n")) {
+                if (line.startsWith("Display #")) {
+                    display0 = line.startsWith("Display #0 ");
+                    continue;
+                }
+                if (!display0 || !line.contains("topResumedActivity=")) continue;
+                int t = line.lastIndexOf(" t");
+                if (t < 0) continue;
+                String id = line.substring(t + 2).trim();
+                int sp = id.indexOf(' ');
+                if (sp >= 0) id = id.substring(0, sp);
+                if (!id.isEmpty()) tasks.add(id);
+            }
+            return tasks.size();
+        } catch (Throwable t) {
+            Log.w(TAG, "multipleSplitStageCount failed: " + t);
+            return 0;
+        } finally {
+            if (p != null) p.destroy();
+        }
+    }
 }

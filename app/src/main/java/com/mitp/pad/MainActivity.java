@@ -274,6 +274,9 @@ public class MainActivity extends Activity {
                 "打开后，按住拖动到屏幕边缘并停住，会沿该边缘方向继续拖动；关闭则到达边缘就停下（需要 Root 直连按住拖动）",
                 PadPrefs.edgeScrollEnabled(this),
                 v -> PadPrefs.setEdgeScrollEnabled(this, v)));
+        c.addView(Ui.note(this, "光标放在多分屏分隔条上时，长按后的注入点会自动吸附到相邻窗口的分隔线中心，"
+                + "更容易稳定调整窗口比例。在≥3分屏里，光标顶到最左或最右侧并继续按住，"
+                + "会改为发出三指横滑来移动多分屏布局；抬起即停止。"));
         c.addView(Ui.seekRow(this, "按住拖动效率", "%", 40, 300,
                 PadPrefs.holdDragSpeedPct(this), v -> PadPrefs.setHoldDragSpeedPct(this, v)));
         c.addView(Ui.seekRow(this, "长按挪板解锁", "ms", 1000, 5000,
