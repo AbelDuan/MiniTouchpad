@@ -395,18 +395,29 @@ public final class RootBridge {
                 }
             }
             if (!active || root == null) return -1;
+            int best = -1;
+            int bestDistance = Integer.MAX_VALUE;
             for (int index : offscreen) {
                 if (index < 0 || index >= bounds.size()) continue;
                 Rect r = bounds.get(index);
+                int distance;
                 if (leftSide) {
-                    // 与系统 getTopLeftOffscreenStageIndex 的判定一致：
-                    // stage 横向跨过根布局的左边缘。
-                    if (r.left < root.left && r.right > root.left) return index;
+                    // 左侧离屏既可能是“跨过左边缘”，也可能是等宽四屏时完全在
+                    // 左边、和屏幕之间隔着 divider 间隙；两种都要能作为下一步。
+                    if (r.left >= root.left) continue;
+                    distance = Math.max(0, root.left - r.right);
                 } else {
-                    if (r.left < root.right && r.right > root.right) return index;
+                    // 右侧同理：等宽布局下下一 stage 可能从 root.right 之外
+                    //（left >= root.right）才开始，严格判断 < 会永远找不到它。
+                    if (r.right <= root.right) continue;
+                    distance = Math.max(0, r.left - root.right);
+                }
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    best = index;
                 }
             }
-            return -1;
+            return best;
         } catch (Throwable t) {
             Log.w(TAG, "multipleSplitOffscreenIndex failed: " + t);
             return -1;
