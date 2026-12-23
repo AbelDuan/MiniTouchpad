@@ -214,6 +214,9 @@ public class MainActivity extends Activity {
                 v -> PadPrefs.setCursorSpeedPct(this, v)));
         c.addView(Ui.seekRow(this, "抖动抑制", "档", 0, 8, PadPrefs.cursorDeadzoneDp(this),
                 v -> PadPrefs.setCursorDeadzoneDp(this, v)));
+        c.addView(Ui.note(this, "正常推光标时自动按手指速度调节：很慢时位移倍率连续降到约 32%，"
+                + "更容易精确定位，速度上来后平滑恢复原速。按住拖动不套用这套精细减速。"
+                + "「抖动抑制」是低速噪声门槛，调得越高，极慢移动越容易被过滤。"));
 
         c.addView(subHeader("滑动灵敏度"));
         c.addView(Ui.seekRow(this, "滑动灵敏度", "%", 20, 300,
@@ -296,14 +299,15 @@ public class MainActivity extends Activity {
         c.addView(Ui.seekRow(this, "贴边等待时长", "s", 3, 60,
                 PadPrefs.collapseSeconds(this),
                 v -> PadPrefs.setCollapseSeconds(this, v),
-                v -> PadAccessibilityService.applyEnabled(this)));
+                v -> PadAccessibilityService.rescheduleIdle(this)));
         c.addView(Ui.seekRow(this, "贴边后露出比例", "%", 10, 100,
                 PadPrefs.edgeRevealPercent(this),
                 v -> { PadPrefs.setEdgeRevealPercent(this, v);
                        PadAccessibilityService.previewEdgeReveal(this); }));
         c.addView(Ui.note(this, "闲置后贴到最近的左右边缘，只露出设定比例的可见圆；"
                 + "点按或朝屏幕内轻扫立即展开，回到贴边前的位置与透明度；上下拖动可移动收起图标，"
-                + "但不会改变点击展开后的位置。收起时只有图标上下各留约一成高度的触摸区，其他侧边区域不受影响。"));
+                + "但不会改变点击展开后的位置。拖动后的位置会按当前内外屏状态和横竖方向记住。"
+                + "收起时只有图标上下各留约一成高度的触摸区，其他侧边区域不受影响。"));
         root.addView(c);
     }
 

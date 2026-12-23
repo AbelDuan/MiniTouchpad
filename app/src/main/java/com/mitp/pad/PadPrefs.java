@@ -203,6 +203,14 @@ public final class PadPrefs {
         DEFAULT_PROFILE_POS.put("inner_landscape_right", new float[]{0.8625212f, 0.61064595f});
     }
 
+    /** 收起侧边图标在本屏幕状态下的纵向位置（像素）；-1=未记忆。 */
+    public static int collapsedY(Context c, String profile) {
+        return sp(c).getInt("collapsed_y_" + profile, -1);
+    }
+    public static void setCollapsedY(Context c, String profile, int y) {
+        put(c, "collapsed_y_" + profile, y);
+    }
+
     /** 上次 attach 时的屏幕状态；用来判断“内外屏/横竖屏切换”并清掉临时位置。 */
     public static String lastProfile(Context c) {
         return sp(c).getString("last_profile", "");

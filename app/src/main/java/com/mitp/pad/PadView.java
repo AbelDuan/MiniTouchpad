@@ -580,7 +580,7 @@ class PadView extends View {
                     // 一卡一卡（要攒够阈值才动一次）。这里逐帧都提交，
                     // 只有瞬时速度低到像是手抖/静止噪声时才丢掉这一帧。
                     float speedDp = moveSpeedDp;
-                    float noise = PadPrefs.cursorDeadzoneDp(getContext()) * 8f;   // 阈值≈噪声速度
+                    float noise = PadPrefs.cursorDeadzoneDp(getContext()) * 2f;   // 低速仍交给服务做精细移动
 
                     // 噪声帧不提交，但**位移必须攒着**：直接丢掉会让来回滑动积累偏差，
                     // 表现为「手回原位了光标却越走越偏」。攒到位移里下次一起发。

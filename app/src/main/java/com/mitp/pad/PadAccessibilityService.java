@@ -103,6 +103,8 @@ public class PadAccessibilityService extends AccessibilityService {
     private int collapsedDragBaseY;
 
     private float cursorX, cursorY;
+    /** 正常推光标时过滤后的手指速度（dp/s），用于慢速精细移动增益。 */
+    private float cursorSpeedFilteredDp;
     /** 按住拖动开始后过滤后的手指速度（dp/s），用于速度→距离增益。 */
     private float pressSpeedFilteredDp;
     /** 本次板手势落指时的光标位置——瞬间滑动复位要用「手势前原位」，不是滑动后的位置。 */
@@ -359,7 +361,7 @@ public class PadAccessibilityService extends AccessibilityService {
         boardHidden = false;
         boolean hadPending = PadPrefs.hasPendingShow(this);
         applyPendingShow();
-        if (!hadPending && !PadPrefs.hasTempPosition(this)) {
+        if (!collapsed && !hadPending && !PadPrefs.hasTempPosition(this)) {
             placeOnProfile(profile, placementSide(), false);
         }
         scheduleObstructionCheck();
@@ -457,6 +459,9 @@ public class PadAccessibilityService extends AccessibilityService {
      */
     private void placeOnProfile(String profile, String side, boolean showIfHidden) {
         if (!attached || padLp == null || pad == null) return;
+        // 收起态的位置由 collapsedPos() 管理；这里移动窗口会把它从贴边位置
+        // 拉到录制位置，同时仍保持小窗口尺寸，造成位置/触摸区域错乱。
+        if (collapsed) return;
         if (side == null || side.isEmpty()) side = placementSide();
         String key = ScreenProfile.withSide(profile, side);
         float xf = "left".equals(side) ? 0.20f : 0.80f;
@@ -916,7 +921,15 @@ public class PadAccessibilityService extends AccessibilityService {
         padLp.x = left ? visible - box : w - visible;
         int minY = (int) dp(80);
         int maxY = Math.max(minY, h - box - (int) dp(80));
-        Integer savedY = collapsedAnchorY.get(ScreenProfile.key(this));
+        String profile = ScreenProfile.key(this);
+        Integer savedY = collapsedAnchorY.get(profile);
+        if (savedY == null) {
+            int persisted = PadPrefs.collapsedY(this, profile);
+            if (persisted >= 0) {
+                savedY = persisted;
+                collapsedAnchorY.put(profile, savedY);
+            }
+        }
         int y = savedY != null ? savedY : padLp.y;
         padLp.y = Math.max(minY, Math.min(y, maxY));
     }
@@ -1274,6 +1287,10 @@ public class PadAccessibilityService extends AccessibilityService {
 
     private void collapsedDragEnd() {
         // 位置已在拖动中更新；不要改 padRestoreY，点击展开仍回原来的展开位置。
+        if (padLp == null) return;
+        String profile = ScreenProfile.key(this);
+        collapsedAnchorY.put(profile, padLp.y);
+        PadPrefs.setCollapsedY(this, profile, padLp.y);
     }
 
     private void hideBoard(String reason) {
@@ -1521,6 +1538,7 @@ public class PadAccessibilityService extends AccessibilityService {
 
         @Override public void onTouchDown() {
             gestureActive = true;
+            cursorSpeedFilteredDp = 0f;
             pressSpeedFilteredDp = 0f;
             resetEdgeScroll();
             flickMode = false;
@@ -1535,6 +1553,7 @@ public class PadAccessibilityService extends AccessibilityService {
 
         @Override public void onTouchUp() {
             gestureActive = false;
+            cursorSpeedFilteredDp = 0f;
             pressSpeedFilteredDp = 0f;
             resetEdgeScroll();
             flickMode = false;      // 保持隐藏，等下次手势再决定
@@ -1564,6 +1583,12 @@ public class PadAccessibilityService extends AccessibilityService {
                 float pressRef = Math.max(220f, PadPrefs.flickVelDp(PadAccessibilityService.this) * 0.5f);
                 k *= PadPrefs.holdDragSpeedPct(PadAccessibilityService.this) / 100f;
                 k *= gestureSpeedGain(pressSpeedFilteredDp, pressRef);
+            } else {
+                // 普通推光标：手指越慢，光标倍率越低，便于精细定位。
+                float rawSpeed = Math.max(0f, speedDp);
+                if (cursorSpeedFilteredDp <= 0f) cursorSpeedFilteredDp = rawSpeed;
+                else cursorSpeedFilteredDp += (rawSpeed - cursorSpeedFilteredDp) * 0.35f;
+                k *= cursorPrecisionGain(cursorSpeedFilteredDp);
             }
             float stepX = dx * k, stepY = dy * k;
             if (injecting) {
@@ -2004,6 +2029,16 @@ public class PadAccessibilityService extends AccessibilityService {
         return Math.max(0.35f, Math.min(4.0f, ratio * sensitivity));
     }
 
+    /** 慢速精细移动：40dp/s 以下降到 32%，200dp/s 以上恢复全速，中间平滑过渡。 */
+    private float cursorPrecisionGain(float speedDp) {
+        final float slow = 40f, fast = 200f, minGain = 0.32f;
+        if (speedDp <= slow) return minGain;
+        if (speedDp >= fast) return 1f;
+        float t = (speedDp - slow) / (fast - slow);
+        t = t * t * (3f - 2f * t);
+        return minGain + (1f - minGain) * t;
+    }
+
     /**
      * 快速滑动：从当前光标位置出发，沿 8 方向向量注入直线滑动。
      *
@@ -2095,6 +2130,13 @@ public class PadAccessibilityService extends AccessibilityService {
             s.detach();
             s.attach();
         });
+    }
+
+    /** 仅按新的贴边等待时长重排闲置计时，不重建窗口、不改变收起位置。 */
+    static void rescheduleIdle(Context c) {
+        PadAccessibilityService s = instance;
+        if (s == null || !s.attached) return;
+        s.handler.post(s::scheduleIdleHide);
     }
 
     /** 位置录制演示页临时暂停/恢复真实悬浮板；不改该屏幕的开关记忆。 */
