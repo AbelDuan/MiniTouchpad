@@ -128,6 +128,14 @@ public class PadAccessibilityService extends AccessibilityService {
     private int cursorEdgePushDir;
     private long cursorEdgePushSince;
     private boolean cursorEdgeCheckRequested;
+    /** 板手势落指后是否让根助手输出该屏原始触摸；按住拖动被系统取走时继续跟随。 */
+    private boolean rawTrackingWanted;
+    private boolean rawInjected;
+    private boolean rawHaveSample;
+    private int rawSessionId;
+    private int rawLastX, rawLastY;
+    private long rawLastSampleUs;
+    private static final float RAW_TOUCH_UNITS_PER_PX = 100f;
     private volatile boolean multiSplitCheckDone = true;
     private volatile int multiSplitStageCount;
     private volatile int multiSplitCheckSeq;
@@ -173,6 +181,8 @@ public class PadAccessibilityService extends AccessibilityService {
         f.addAction(Intent.ACTION_USER_PRESENT);
         try { registerReceiver(receiver, f); } catch (Exception ignored) { }
         if (PadPrefs.pressDrag(this)) InjectorClient.ensure(this);
+        InjectorClient.setRawListener((session, down, x, y, timeUs) ->
+                handler.post(() -> onRawTouch(session, down, x, y, timeUs)));
         attach();
         startKeepAliveWatchdog();
     }
@@ -1574,6 +1584,7 @@ public class PadAccessibilityService extends AccessibilityService {
             flickMode = false;
             gestureStartCursorX = cursorX;
             gestureStartCursorY = cursorY;
+            startRawTouchTracking();
             handler.removeCallbacks(idleHide);
         }
 
@@ -1588,6 +1599,7 @@ public class PadAccessibilityService extends AccessibilityService {
             resetCursorEdgePush(true);
             resetEdgeScroll();
             flickMode = false;      // 保持隐藏，等下次手势再决定
+            if (!injecting) stopRawTouchTracking();
             // 每次抬手都重新开始闲置计时：取消触摸、误触、没成立的按等等
             // 不产生 onClick/onMove 的路径也不会让“闲置收起”永远不再触发。
             if (attached && !boardHidden) scheduleIdleHide();
@@ -1667,6 +1679,7 @@ public class PadAccessibilityService extends AccessibilityService {
                 // 上游 v2.0.0：真 DOWN，随后每帧 MOVE，松手才 UP。
                 injecting = true;
                 lastInjectMove = 0;
+                if (!rawTrackingWanted) startRawTouchTracking();
                 // 注入的“手指”就落在光标上；自身板窗口必须暂时不接触摸，
                 // 否则事件会被自己吃掉（也会形成光标甩飞的正反馈）。
                 beginPressUntouchable();
@@ -1692,6 +1705,17 @@ public class PadAccessibilityService extends AccessibilityService {
             endPress();
             restorePressCursor();
             scheduleIdleHide();
+        }
+
+        @Override public void onPressCancel() {
+            if (injecting && rawTrackingWanted && rawHaveSample) {
+                // 分隔条拖拽会让 WMSHELL 接管真实手指并给板窗口发 CANCEL。
+                // 注入指针已经是独立 pointerId=1，真实手指后续位置由根助手
+                // 从 evdev 提供给服务；不能在这里按普通取消立刻抬起注入指针。
+                rawInjected = true;
+                return;
+            }
+            onPressEnd();
         }
 
         @Override public void onQuickSwipe(float dx, float dy, float speedDp) {
@@ -1894,10 +1918,126 @@ public class PadAccessibilityService extends AccessibilityService {
         InjectorClient.touch(android.view.MotionEvent.ACTION_MOVE, pressInjectX, pressInjectY);
     }
 
+    /**
+     * 板窗口开始接收手指时，让根助手旁听这份原始触摸。
+     * 普通推光标和按住拖动都只更新基准坐标；只有板窗口被 WMSHELL 取走触摸、
+     * 注入指针已经建立之后才用原始坐标继续驱动注入指针。
+     */
+    private void startRawTouchTracking() {
+        if (!PadPrefs.pressDrag(this) || !InjectorClient.ready()) return;
+        stopRawTouchTracking();
+        rawSessionId++;
+        if (rawSessionId <= 0) rawSessionId = 1;
+        rawTrackingWanted = true;
+        rawInjected = false;
+        rawHaveSample = false;
+        rawLastSampleUs = 0L;
+        InjectorClient.startRawTracking(ScreenProfile.key(this).startsWith("inner"), rawSessionId);
+    }
+
+    private void stopRawTouchTracking() {
+        if (!rawTrackingWanted) return;
+        rawTrackingWanted = false;
+        rawInjected = false;
+        rawHaveSample = false;
+        rawLastSampleUs = 0L;
+        InjectorClient.stopRawTracking();
+    }
+
+    /**
+     * 根助手从 /dev/input 读到的真实手指事件。WMSHELL 的 InputMonitor.pilferPointers
+     * 会取消板窗口的触摸，但注入的 pointerId=1 已经建立分隔条/应用内拖动，继续发送
+     * 注入 MOVE 即可；这里只读取事件，不抢占系统触摸分发。
+     */
+    private void onRawTouch(int session, boolean down, int x, int y, long timeUs) {
+        if (!attached) return;
+        if (session == 0) {
+            rawInjected = false;
+            if (injecting) {
+                releaseInject();
+                restorePressCursor();
+                showCursor();
+                scheduleIdleHide();
+            } else {
+                stopRawTouchTracking();
+            }
+            return;
+        }
+        if (!rawTrackingWanted || session != rawSessionId) return;
+        if (!down) {
+            rawHaveSample = false;
+            if (rawInjected && injecting) {
+                rawInjected = false;
+                releaseInject();
+                restorePressCursor();
+                showCursor();
+                scheduleIdleHide();
+            }
+            return;
+        }
+        if (!rawHaveSample) {
+            rawLastX = x;
+            rawLastY = y;
+            rawLastSampleUs = timeUs;
+            rawHaveSample = true;
+            return;
+        }
+        int drx = x - rawLastX;
+        int dry = y - rawLastY;
+        long dtUs = timeUs > rawLastSampleUs ? timeUs - rawLastSampleUs : 0L;
+        rawLastX = x;
+        rawLastY = y;
+        rawLastSampleUs = timeUs;
+        if (!rawInjected || !injecting || (drx == 0 && dry == 0)) return;
+
+        int rotation = 0;
+        try { rotation = wm.getDefaultDisplay().getRotation(); } catch (Throwable ignored) { }
+        float dx, dy;
+        switch (rotation) {
+            case 1: dx = dry; dy = -drx; break;       // ROTATION_90
+            case 2: dx = -drx; dy = -dry; break;      // ROTATION_180
+            case 3: dx = -dry; dy = drx; break;       // ROTATION_270
+            default: dx = drx; dy = dry; break;
+        }
+        dx /= RAW_TOUCH_UNITS_PER_PX;
+        dy /= RAW_TOUCH_UNITS_PER_PX;
+        float density = getResources().getDisplayMetrics().density;
+        float dtMs = dtUs > 0L ? dtUs / 1000f : 16f;
+        float speedDp = (float) Math.hypot(dx, dy) / density
+                * 1000f / Math.max(1f, dtMs);
+        float speed = PadPrefs.cursorSpeedPct(this) / 100f;
+        applyRawInjectedMove(dx * speed, dy * speed, speedDp);
+    }
+
+    /** 与 PadView 按住移动→onMove 的拖动倍率保持一致；dx/dy 为屏幕像素位移。 */
+    private void applyRawInjectedMove(float dx, float dy, float speedDp) {
+        if (!injecting) return;
+        float k = PadPrefs.speed(this);
+        if (pressSpeedFilteredDp <= 0f) {
+            pressSpeedFilteredDp = Math.max(0f, speedDp);
+        } else {
+            pressSpeedFilteredDp += (Math.max(0f, speedDp) - pressSpeedFilteredDp) * 0.3f;
+        }
+        float pressRef = Math.max(220f, PadPrefs.flickVelDp(this) * 0.5f);
+        k *= PadPrefs.holdDragSpeedPct(this) / 100f;
+        k *= gestureSpeedGain(pressSpeedFilteredDp, pressRef);
+        float stepX = dx * k;
+        float stepY = dy * k;
+        pressInjectX += stepX;
+        pressInjectY += stepY;
+        cursorX += stepX;
+        cursorY += stepY;
+        clampCursor();
+        injectMove();
+        updateEdgeScroll();
+        scheduleIdleHide();
+    }
+
     /** 服务拆窗口/停用时补一条 UP，否则系统会一直以为有手指按着。 */
     private void releaseInject() {
         resetCursorEdgePush(true);
         resetEdgeScroll();
+        stopRawTouchTracking();
         if (!injecting) return;
         injecting = false;
         InjectorClient.touch(android.view.MotionEvent.ACTION_UP, pressInjectX, pressInjectY);
@@ -2299,12 +2439,6 @@ public class PadAccessibilityService extends AccessibilityService {
         PadAccessibilityService s = instance;
         if (s == null || !s.attached) return;
         s.handler.post(s::scheduleIdleHide);
-    }
-
-    /** 位置录制页恢复当前状态默认时，同时清掉服务里按侧别缓存的收起位置。 */
-    static void clearCollapsedMemory() {
-        PadAccessibilityService s = instance;
-        if (s != null) s.collapsedAnchorY.clear();
     }
 
     /** 位置录制演示页临时暂停/恢复真实悬浮板；不改该屏幕的开关记忆。 */

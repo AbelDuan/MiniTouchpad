@@ -25,6 +25,9 @@ __pycache__/
 shots/
 variants/
 *.txt
+!app/src/main/res/raw/license.txt
+!app/src/main/res/raw/license_commercial.txt
+!app/src/main/res/raw/notice.txt
 fs.html
 
 # 分包校验文件

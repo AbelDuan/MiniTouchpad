@@ -39,6 +39,8 @@ class PadView extends View {
         void onPressStart();
         /** 按住结束：直接 UP。取消/多指也要补 UP。 */
         void onPressEnd();
+        /** PadView 被系统取走触摸时的取消；由服务决定是否交给原始触摸续拖。 */
+        void onPressCancel();
         void onMove(float dx, float dy, float speedDp);
         void onClick();
         /**
@@ -626,7 +628,10 @@ class PadView extends View {
                 padHoldPending = false;
                 edgeTouch = false;
                 if (listener != null) listener.onTouchUp();
-                if (wasArmed && listener != null) listener.onPressEnd();
+                if (wasArmed && listener != null) {
+                    if (canceled) listener.onPressCancel();
+                    else listener.onPressEnd();
+                }
                 springBack();
                 if (canceled) {
                     if (wasDragging && listener != null) listener.onPadDragEnd();
