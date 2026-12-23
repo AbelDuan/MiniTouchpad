@@ -226,35 +226,53 @@ public class MainActivity extends Activity {
                 + "快速滑动还会缩短注入时间，等效力度更大。默认 100%，范围 20%–300%。"
                 + "普通推光标由上面的「光标灵敏度」控制。"));
 
+        c.addView(subHeader("多分屏边缘移动"));
+        c.addView(Ui.seekRow(this, "多分屏移动速度", "%", 30, 150,
+                PadPrefs.multiSplitExploreSpeedPct(this),
+                v -> PadPrefs.setMultiSplitExploreSpeedPct(this, v)));
+        c.addView(Ui.note(this, "普通光标顶到左右边缘后继续推或按住不松手时生效。"
+                + "100% 是此前的基准速度，默认 70%（稍慢）；数值越小移动越慢。"
+                + "3 个活跃 stage 时作用于三指横向平移，更多 stage 时作用于离屏 stage 的单步间隔。"));
+
         c.addView(subHeader("快速滑动（8 方向）"));
         c.addView(Ui.switchRow(this, "启用快速滑动",
-                "按运动峰值速度判定；瞬时短扫可用一半的最小距离，不看松手瞬间速度",
+                "按运动峰值速度判定；短促扫动可用一半的最小距离，不看松手瞬间速度",
                 PadPrefs.quickSwipeEnabled(this),
                 v -> PadPrefs.setQuickSwipeEnabled(this, v)));
-        c.addView(Ui.seekRow(this, "左右最小距离", "dp", 20, 80,
+        c.addView(Ui.seekRow(this, "左右最小触发距离", "dp", 10, 80,
                 PadPrefs.flickDistHorizontalDp(this),
                 v -> PadPrefs.setFlickDistHorizontalDp(this, v)));
-        c.addView(Ui.seekRow(this, "上下最小距离", "dp", 30, 80,
+        c.addView(Ui.seekRow(this, "上下最小触发距离", "dp", 14, 80,
                 PadPrefs.flickDistDp(this), v -> PadPrefs.setFlickDistDp(this, v)));
-        c.addView(Ui.seekRow(this, "扫动峰值速度", "dp/s", 600, 2000,
-                PadPrefs.flickVelDp(this), v -> PadPrefs.setFlickVelDp(this, v)));
-        c.addView(Ui.seekRow(this, "基础滑动距离", "dp", 40, 520,
-                PadPrefs.quickSwipeDistanceDp(this),
-                v -> PadPrefs.setQuickSwipeDistanceDp(this, v)));
-        c.addView(Ui.seekRow(this, "基础触发力度", "级", 1, 10,
-                PadPrefs.quickSwipeStrength(this),
-                v -> PadPrefs.setQuickSwipeStrength(this, v)));
+        c.addView(Ui.seekRow(this, "左右触发速度", "dp/s", 400, 2000,
+                PadPrefs.flickVelHorizontalDp(this),
+                v -> PadPrefs.setFlickVelHorizontalDp(this, v)));
+        c.addView(Ui.seekRow(this, "上下触发速度", "dp/s", 400, 2000,
+                PadPrefs.flickVelVerticalDp(this),
+                v -> PadPrefs.setFlickVelVerticalDp(this, v)));
+        c.addView(Ui.seekRow(this, "左右滑动距离", "dp", 40, 520,
+                PadPrefs.quickSwipeDistanceHorizontalDp(this),
+                v -> PadPrefs.setQuickSwipeDistanceHorizontalDp(this, v)));
+        c.addView(Ui.seekRow(this, "上下滑动距离", "dp", 40, 520,
+                PadPrefs.quickSwipeDistanceVerticalDp(this),
+                v -> PadPrefs.setQuickSwipeDistanceVerticalDp(this, v)));
+        c.addView(Ui.seekRow(this, "左右滑动速度", "%", 40, 400,
+                PadPrefs.quickSwipeSpeedHorizontalPct(this),
+                v -> PadPrefs.setQuickSwipeSpeedHorizontalPct(this, v)));
+        c.addView(Ui.seekRow(this, "上下滑动速度", "%", 40, 400,
+                PadPrefs.quickSwipeSpeedVerticalPct(this),
+                v -> PadPrefs.setQuickSwipeSpeedVerticalPct(this, v)));
         c.addView(Ui.switchRow(this, "快速滑动后光标停在动作终点",
                 "关=回到触发起始位置；开=停在注入滑动终点",
                 PadPrefs.quickSwipeCursorAtEnd(this),
                 v -> PadPrefs.setQuickSwipeCursorAtEnd(this, v)));
-        c.addView(Ui.note(this, "左右滑动用更短的判定距离；上下、斜向按主轴取对应距离。"
-                + "快速/瞬时扫动按峰值速度判定，极快短扫的最小距离可降到设置的一半；"
-                + "慢而匀速的推光标不走扫动。动作始终从触发起始时的光标位置开始。"
-                + "触发后按「触控板上的扫动距离 ÷ 实际扫动时间」计算平均速度："
-                + "时间越短、速度越快，注入距离越长、注入时间越短（力度越大）；"
-                + "慢一些则距离更短。「基础滑动距离」「基础触发力度」在速度达到扫动峰值门槛时生效，"
-                + "再由「滑动灵敏度」整体放大或缩小。"));
+        c.addView(Ui.note(this, "「最小触发距离」「触发速度」只决定多快、多长算快速滑动；"
+                + "短促扫动峰值超过触发速度 5% 时，最小距离可降到设置的一半。"
+                + "短快滑偶尔变成移光标时，优先降低对应轴的最小触发距离或触发速度。"
+                + "「滑动距离」「滑动速度」决定注入动作：速度 % 越高注入越快，100% 为默认；"
+                + "左右、上下独立，斜向按主轴取对应设置。"
+                + "实际距离/时长仍会按手指扫动速度与「滑动灵敏度」缩放，"
+                + "动作始终从触发起始时的光标位置开始。"));
 
         c.addView(subHeader("按住 / 长按 / 文字选择"));
         c.addView(Ui.switchRow(this, "Root 直连按住拖动",
@@ -267,6 +285,11 @@ public class MainActivity extends Activity {
                         InjectorClient.close();
                     }
                 }));
+        c.addView(Ui.seekRow(this, "按住拖动触发延时", "ms", 100, 800,
+                PadPrefs.holdDragDelayMs(this),
+                v -> PadPrefs.setHoldDragDelayMs(this, v)));
+        c.addView(Ui.note(this, "手指按住后达到这个时间才在光标处按下并进入拖动。"
+                + "默认 220ms；没有 Root 时回退到系统长按，实际至少 420ms。"));
         c.addView(Ui.switchRow(this, "点击后立即按住拖动",
                 "点击后在很短时间内再次按住，可直接拖选文字，模拟鼠标点击后拖选",
                 PadPrefs.tapDrag(this), v -> PadPrefs.setTapDrag(this, v)));
@@ -275,15 +298,15 @@ public class MainActivity extends Activity {
                 PadPrefs.edgeScrollEnabled(this),
                 v -> PadPrefs.setEdgeScrollEnabled(this, v)));
         c.addView(Ui.note(this, "在≥3分屏里，普通滑动光标顶到最左或最右侧后，"
-                + "只要还保持朝该侧的滑动趋势且没有松开或复位，就会开始移动多分屏布局；"
-                + "不需要额外按住拖动。停止滑动、反拉或抬手即停止。"
+                + "继续朝该侧推，或停在边缘按住不松手，都会开始移动多分屏布局；"
+                + "不需要额外按住拖动。反拉或抬手才停止。"
                 + "该行为由≥3分屏状态自动启用，不依赖上面的「边缘持续拖动」开关。"));
         c.addView(Ui.seekRow(this, "按住拖动效率", "%", 40, 300,
                 PadPrefs.holdDragSpeedPct(this), v -> PadPrefs.setHoldDragSpeedPct(this, v)));
         c.addView(Ui.seekRow(this, "长按挪板/收窗解锁", "ms", 1000, 5000,
                 PadPrefs.padDragUnlockMs(this),
                 v -> PadPrefs.setPadDragUnlockMs(this, v)));
-        c.addView(Ui.note(this, "按住约 0.2 秒后在光标处按下，移动即系统原生拖拽。"
+        c.addView(Ui.note(this, "按住达到上面的触发延时后在光标处按下，移动即系统原生拖拽。"
                 + "按住拖动距离会随手指滑动快慢和「滑动灵敏度」变化；"
                 + "「按住拖动效率」是基础倍率。"
                 + "按住可见摇杆（显示外圈时也可按住可见外圈）约 2 秒挪板：未明显移动才解锁；"

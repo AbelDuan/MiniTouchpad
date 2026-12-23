@@ -120,11 +120,16 @@ public class PadAccessibilityService extends AccessibilityService {
     private float edgeScrollSpeedPxPerSec;
     /** ≥3 分屏普通光标顶边探索：通过 WMSHELL 单步移动离屏 stage。 */
     private boolean layoutExploreActive;
+    /** 只有 3 个活跃 stage 时没有可移动的离屏 stage，改用系统三指横滑平移布局。 */
+    private boolean layoutExploreThreeFinger;
     private boolean layoutExploreStepRunning;
+    private boolean layoutExploreGestureRunning;
     private boolean layoutExploreBlocked;
     private float layoutExploreMoveDir;
+    private float layoutExploreSwipeDir;
     private int layoutExploreSeq;
     private int layoutExploreStepCount;
+    private int layoutExploreSwipeCount;
     private int cursorEdgePushDir;
     private long cursorEdgePushSince;
     private boolean cursorEdgeCheckRequested;
@@ -143,8 +148,10 @@ public class PadAccessibilityService extends AccessibilityService {
     private static final float EDGE_SCROLL_SPEED_DP = 420f;
     private static final long LAYOUT_EXPLORE_STEP_MS = 560L;
     private static final int LAYOUT_EXPLORE_MAX_STEPS = 8;
+    private static final long LAYOUT_EXPLORE_SWIPE_MS = 320L;
+    private static final long LAYOUT_EXPLORE_GAP_MS = 260L;
+    private static final int LAYOUT_EXPLORE_MAX_SWIPES = 8;
     private static final long CURSOR_EDGE_PUSH_DELAY_MS = 150L;
-    private static final long CURSOR_EDGE_IDLE_MS = 650L;
     private int cursorSizePx;
     private int moveCount;
     /** 上次真正派发了点击的时间，用于衔接“点击后立即按住拖动”。 */
@@ -1559,8 +1566,9 @@ public class PadAccessibilityService extends AccessibilityService {
         }
 
         @Override public long pressDelayMs() {
-            // 上游 v2.0.0：有直连注入 220ms，没有则回退到 420ms 的系统手势。
-            return InjectorClient.ready() ? 220L : 420L;
+            long configured = PadPrefs.holdDragDelayMs(PadAccessibilityService.this);
+            // 直连注入按用户设置；无障碍回退必须等系统长按成立，至少 420ms。
+            return InjectorClient.ready() ? configured : Math.max(420L, configured);
         }
 
         @Override public boolean shouldImmediatePress() {
@@ -1593,17 +1601,17 @@ public class PadAccessibilityService extends AccessibilityService {
         }
 
         @Override public void onTouchUp() {
-            gestureActive = false;
-            cursorSpeedFilteredDp = 0f;
-            pressSpeedFilteredDp = 0f;
-            resetCursorEdgePush(true);
-            resetEdgeScroll();
-            flickMode = false;      // 保持隐藏，等下次手势再决定
-            if (!injecting) stopRawTouchTracking();
-            // 每次抬手都重新开始闲置计时：取消触摸、误触、没成立的按等等
-            // 不产生 onClick/onMove 的路径也不会让“闲置收起”永远不再触发。
-            if (attached && !boardHidden) scheduleIdleHide();
-            scheduleObstructionCheck();
+            PadAccessibilityService.this.finishCursorTouch();
+        }
+
+        @Override public void onTouchCanceled() {
+            if (layoutExploreActive && layoutExploreThreeFinger
+                    && rawTrackingWanted && !injecting && !pressing) {
+                // 三指布局手势的 pilfer 会取消板窗口的触摸；物理手指仍在板上，
+                // 原始触摸会继续告诉我们何时真正抬手，期间保持布局探索。
+                return;
+            }
+            PadAccessibilityService.this.finishCursorTouch();
         }
 
         @Override public void onIdle() {
@@ -1944,6 +1952,21 @@ public class PadAccessibilityService extends AccessibilityService {
         InjectorClient.stopRawTracking();
     }
 
+    /** 板窗口触摸结束（抬手或系统取消）后的统一收尾。 */
+    private void finishCursorTouch() {
+        gestureActive = false;
+        cursorSpeedFilteredDp = 0f;
+        pressSpeedFilteredDp = 0f;
+        resetCursorEdgePush(true);
+        resetEdgeScroll();
+        flickMode = false;      // 保持隐藏，等下次手势再决定
+        if (!injecting) stopRawTouchTracking();
+        // 每次抬手都重新开始闲置计时：取消触摸、误触、没成立的按等等
+        // 不产生 onClick/onMove 的路径也不会让“闲置收起”永远不再触发。
+        if (attached && !boardHidden) scheduleIdleHide();
+        scheduleObstructionCheck();
+    }
+
     /**
      * 根助手从 /dev/input 读到的真实手指事件。WMSHELL 的 InputMonitor.pilferPointers
      * 会取消板窗口的触摸，但注入的 pointerId=1 已经建立分隔条/应用内拖动，继续发送
@@ -1953,6 +1976,10 @@ public class PadAccessibilityService extends AccessibilityService {
         if (!attached) return;
         if (session == 0) {
             rawInjected = false;
+            if (layoutExploreActive) {
+                finishCursorTouch();
+                return;
+            }
             if (injecting) {
                 releaseInject();
                 restorePressCursor();
@@ -1966,6 +1993,11 @@ public class PadAccessibilityService extends AccessibilityService {
         if (!rawTrackingWanted || session != rawSessionId) return;
         if (!down) {
             rawHaveSample = false;
+            if (layoutExploreActive && layoutExploreThreeFinger && !injecting) {
+                // 板窗口已被三指手势的 pilfer 取消，真实抬手只能从原始触摸得知。
+                finishCursorTouch();
+                return;
+            }
             if (rawInjected && injecting) {
                 rawInjected = false;
                 releaseInject();
@@ -2070,21 +2102,34 @@ public class PadAccessibilityService extends AccessibilityService {
                 multiSplitStageCount = count;
                 multiSplitCheckDone = true;
                 Logs.w(this, "svc", "multiSplit stages=" + count);
+                handler.post(this::maybeStartLayoutExploreFromHold);
             }
         }, "mtp-msplit").start();
     }
 
     /**
-     * 普通推光标到左右边缘后，只要手指还在朝边缘方向移动就触发多分屏布局探索。
-     * 顶边/底边、反方向拉动、抬手或停止移动都会结束；完全不需要按住拖动。
+     * 普通推光标到左右边缘后，手指继续朝边缘推或停在边缘按住都会触发多分屏布局探索。
+     * 顶边/底边、反方向拉动或抬手才会结束；不再要求持续产生 onMove。
      */
     private void updateCursorEdgeExplore(float stepX, float stepY) {
         int w = screenW();
         float margin = CursorView.isPointerStyle(PadPrefs.cursorStyle(this))
                 ? 0f : cursorSizePx / 2f;
+        boolean atLeft = cursorX <= margin + 0.55f;
+        boolean atRight = cursorX >= w - margin - 0.55f;
         int dir = 0;
-        if (cursorX <= margin + 0.55f && stepX < -0.001f) dir = -1;
-        else if (cursorX >= w - margin - 0.55f && stepX > 0.001f) dir = 1;
+        if (atLeft && stepX < -0.001f) dir = -1;
+        else if (atRight && stepX > 0.001f) dir = 1;
+        if (dir == 0) {
+            // 顶到边缘后停住不松手时没有新的横向位移；保留已经确认的方向。
+            // 只有明显往反方向拉走才结束，避免手指轻微抖动把探索停掉。
+            boolean pullingAway = (atLeft && stepX > 0.001f)
+                    || (atRight && stepX < -0.001f);
+            if (!pullingAway) {
+                if (atLeft && cursorEdgePushDir == -1) dir = -1;
+                else if (atRight && cursorEdgePushDir == 1) dir = 1;
+            }
+        }
         if (dir == 0) {
             if (cursorEdgePushDir != 0 || cursorEdgeCheckRequested || layoutExploreActive) {
                 resetCursorEdgePush(true);
@@ -2100,21 +2145,56 @@ public class PadAccessibilityService extends AccessibilityService {
             stopLayoutExplore();
             multiSplitCheckSeq++;
         }
-        handler.removeCallbacks(cursorEdgeIdle);
-        handler.postDelayed(cursorEdgeIdle, CURSOR_EDGE_IDLE_MS);
         if (!cursorEdgeCheckRequested) {
             cursorEdgeCheckRequested = true;
             beginMultiSplitCheck();
         }
-        if (!layoutExploreActive && multiSplitCheckDone && multiSplitStageCount >= 3
-                && now - cursorEdgePushSince >= CURSOR_EDGE_PUSH_DELAY_MS) {
-            startLayoutExplore(cursorEdgePushDir);
+        maybeStartLayoutExploreFromHold();
+        if (!layoutExploreActive) {
+            handler.removeCallbacks(cursorEdgeHold);
+            handler.postDelayed(cursorEdgeHold, CURSOR_EDGE_PUSH_DELAY_MS);
         }
     }
 
-    private final Runnable cursorEdgeIdle = new Runnable() {
+    private boolean cursorAtEdge(int dir) {
+        int w = screenW();
+        float margin = CursorView.isPointerStyle(PadPrefs.cursorStyle(this))
+                ? 0f : cursorSizePx / 2f;
+        return dir < 0 ? cursorX <= margin + 0.55f
+                : cursorX >= w - margin - 0.55f;
+    }
+
+    /**
+     * 光标在边缘、手指仍按在板上时，不要求继续产生 onMove。
+     * 查询完成后由 hold 定时器或查询线程回调这里启动布局探索。
+     */
+    private void maybeStartLayoutExploreFromHold() {
+        if (layoutExploreActive || !gestureActive || injecting || pressing) return;
+        if (systemObstructed || boardHidden) return;
+        if (cursorEdgePushDir == 0 || !cursorAtEdge(cursorEdgePushDir)) return;
+        if (!multiSplitCheckDone || multiSplitStageCount < 3) return;
+        if (SystemClock.uptimeMillis() - cursorEdgePushSince
+                < CURSOR_EDGE_PUSH_DELAY_MS) return;
+        startLayoutExplore(cursorEdgePushDir);
+    }
+
+    private final Runnable cursorEdgeHold = new Runnable() {
         @Override public void run() {
-            resetCursorEdgePush(true);
+            if (!gestureActive || injecting || pressing) return;
+            if (cursorEdgePushDir == 0) return;
+            if (!cursorAtEdge(cursorEdgePushDir)) {
+                resetCursorEdgePush(true);
+                return;
+            }
+            if (!multiSplitCheckDone) {
+                handler.postDelayed(this, 50L);
+                return;
+            }
+            if (multiSplitStageCount < 3) {
+                resetCursorEdgePush(true);
+                return;
+            }
+            maybeStartLayoutExploreFromHold();
         }
     };
 
@@ -2122,7 +2202,7 @@ public class PadAccessibilityService extends AccessibilityService {
         cursorEdgePushDir = 0;
         cursorEdgePushSince = 0L;
         cursorEdgeCheckRequested = false;
-        handler.removeCallbacks(cursorEdgeIdle);
+        handler.removeCallbacks(cursorEdgeHold);
         multiSplitCheckSeq++;
         if (stopExplore) stopLayoutExplore();
     }
@@ -2219,32 +2299,57 @@ public class PadAccessibilityService extends AccessibilityService {
     };
 
     /**
-     * 光标已经顶在屏幕边缘，手指仍保持朝该侧的滑动趋势时进入布局探索。
-     * 不注入光标处单指，也不要求切换成按住拖动；通过 WMSHELL 的
-     * moveOffscreenStageToScreen 让下一张离屏分屏滑进来。
+     * 光标顶在屏幕边缘并按住后进入布局探索。
+     *
+     * 只有 3 个活跃 stage 时没有离屏 stage，WMSHELL 的
+     * moveOffscreenStageToScreen 会直接拒绝；这时模拟系统三指横滑，
+     * 让整个布局平移（与用户手动三指一致）。超过 3 个 stage 时仍走
+     * WMSHELL 的单步离屏移动，避免物理手指干扰。
      */
     private void startLayoutExplore(int edgeDir) {
         if (layoutExploreActive) return;
         layoutExploreActive = true;
         layoutExploreStepRunning = false;
+        layoutExploreGestureRunning = false;
         layoutExploreBlocked = false;
         layoutExploreStepCount = 0;
-        // 左边缘继续向左：布局向右移动，从左侧拉入离屏 stage。
-        layoutExploreMoveDir = edgeDir < 0 ? 1f : -1f;
+        layoutExploreSwipeCount = 0;
         layoutExploreSeq++;
         handler.removeCallbacks(layoutExploreNext);
-        handler.postDelayed(layoutExploreNext, 20L);
-        Logs.w(this, "svc", "layout explore start moveDir=" + layoutExploreMoveDir);
+        if (multiSplitStageCount > 3) {
+            layoutExploreThreeFinger = false;
+            // 左边缘继续向左：布局向右移动，从左侧拉入离屏 stage。
+            layoutExploreMoveDir = edgeDir < 0 ? 1f : -1f;
+            handler.postDelayed(layoutExploreNext, 20L);
+            Logs.w(this, "svc", "layout explore start shell moveDir="
+                    + layoutExploreMoveDir);
+        } else {
+            layoutExploreThreeFinger = true;
+            // 左边缘继续向左：三指向右滑，布局向右平移。
+            layoutExploreSwipeDir = edgeDir < 0 ? 1f : -1f;
+            handler.postDelayed(layoutExploreNext, 80L);
+            Logs.w(this, "svc", "layout explore start three-finger swipeDir="
+                    + layoutExploreSwipeDir);
+        }
     }
 
     private final Runnable layoutExploreNext = new Runnable() {
         @Override public void run() {
-            if (layoutExploreActive) requestLayoutExploreStep();
+            if (!layoutExploreActive) return;
+            if (layoutExploreThreeFinger) dispatchLayoutExploreSwipe(layoutExploreSeq);
+            else requestLayoutExploreStep();
         }
     };
 
+    /** 多分屏探索速度：100% 是旧基准，数值越小每一步越慢。 */
+    private long layoutExploreDelay(long baseMs) {
+        int pct = PadPrefs.multiSplitExploreSpeedPct(this);
+        return Math.max(40L, Math.round(baseMs * 100f / Math.max(30, pct)));
+    }
+
     private void requestLayoutExploreStep() {
-        if (!layoutExploreActive || layoutExploreBlocked || layoutExploreStepRunning) return;
+        if (!layoutExploreActive || layoutExploreThreeFinger || layoutExploreBlocked
+                || layoutExploreStepRunning) return;
         layoutExploreStepRunning = true;
         final int seq = layoutExploreSeq;
         final boolean leftSide = layoutExploreMoveDir > 0f;
@@ -2265,16 +2370,68 @@ public class PadAccessibilityService extends AccessibilityService {
                     return;
                 }
                 handler.removeCallbacks(layoutExploreNext);
-                handler.postDelayed(layoutExploreNext, LAYOUT_EXPLORE_STEP_MS);
+                handler.postDelayed(layoutExploreNext, layoutExploreDelay(LAYOUT_EXPLORE_STEP_MS));
             });
         }, "mtp-msplit-step").start();
+    }
+
+    /** 模拟系统三指横滑；物理手指仍按在板上时，由原始触摸负责判断何时真正抬手。 */
+    private void dispatchLayoutExploreSwipe(final int seq) {
+        if (!layoutExploreActive || !layoutExploreThreeFinger || seq != layoutExploreSeq
+                || layoutExploreGestureRunning || layoutExploreBlocked || !attached) return;
+        float w = screenW(), h = screenH();
+        if (w <= 0f || h <= 0f) return;
+        float dir = layoutExploreSwipeDir;
+        float startX = dir > 0f ? w * 0.35f : w * 0.65f;
+        float travel = dir * w * 0.30f;
+        float spread = w * 0.08f;
+        float[] xs = {startX - spread, startX, startX + spread};
+        float[] ys = {h * 0.45f, h * 0.50f, h * 0.55f};
+        GestureDescription.Builder builder = new GestureDescription.Builder();
+        for (int i = 0; i < 3; i++) {
+            Path p = new Path();
+            p.moveTo(xs[i], ys[i]);
+            p.lineTo(xs[i] + travel, ys[i]);
+            builder.addStroke(new GestureDescription.StrokeDescription(
+                    p, 0L, layoutExploreDelay(LAYOUT_EXPLORE_SWIPE_MS)));
+        }
+        layoutExploreGestureRunning = true;
+        GestureResultCallback callback = new GestureResultCallback() {
+            private void finish(boolean cancelled) {
+                layoutExploreGestureRunning = false;
+                if (!layoutExploreActive || seq != layoutExploreSeq
+                        || !layoutExploreThreeFinger) return;
+                if (++layoutExploreSwipeCount >= LAYOUT_EXPLORE_MAX_SWIPES) {
+                    layoutExploreBlocked = true;
+                    Logs.w(PadAccessibilityService.this, "svc",
+                            "layout explore three-finger limit");
+                    return;
+                }
+                handler.removeCallbacks(layoutExploreNext);
+                handler.postDelayed(layoutExploreNext,
+                        cancelled ? 160L
+                                : layoutExploreDelay(LAYOUT_EXPLORE_GAP_MS));
+            }
+            @Override public void onCompleted(GestureDescription gesture) { finish(false); }
+            @Override public void onCancelled(GestureDescription gesture) { finish(true); }
+        };
+        if (!dispatchGesture(builder.build(), callback, handler)) {
+            layoutExploreGestureRunning = false;
+            if (++layoutExploreSwipeCount < LAYOUT_EXPLORE_MAX_SWIPES) {
+                handler.postDelayed(layoutExploreNext, 220L);
+            } else {
+                layoutExploreBlocked = true;
+            }
+        }
     }
 
     private void stopLayoutExplore() {
         if (!layoutExploreActive) return;
         layoutExploreActive = false;
+        layoutExploreThreeFinger = false;
         layoutExploreSeq++;
         layoutExploreStepRunning = false;
+        layoutExploreGestureRunning = false;
         layoutExploreBlocked = false;
         handler.removeCallbacks(layoutExploreNext);
         Logs.w(this, "svc", "layout explore stop");
@@ -2325,8 +2482,8 @@ public class PadAccessibilityService extends AccessibilityService {
      * 达到扫动峰值速度门槛时约为基础距离，越快越远，滑动灵敏度整体放大。
      * 时间越短、同一段扫动距离产生的平均速度越高。
      */
-    private float quickSwipeGain(float avgSpeedDp) {
-        float ratio = avgSpeedDp / Math.max(1f, PadPrefs.flickVelDp(this));
+    private float quickSwipeGain(float avgSpeedDp, float referenceDp) {
+        float ratio = avgSpeedDp / Math.max(1f, referenceDp);
         float sensitivity = PadPrefs.swipeSensitivityPct(this) / 100f;
         return Math.max(0.35f, Math.min(4.0f, ratio * sensitivity));
     }
@@ -2344,7 +2501,8 @@ public class PadAccessibilityService extends AccessibilityService {
     /**
      * 快速滑动：从当前光标位置出发，沿 8 方向向量注入直线滑动。
      *
-     * 距离由 quickSwipeDistanceDp 决定，力度由 quickSwipeStrength 映射到持续时间。
+     * 左右/上下分别取基础距离、触发速度和注入速度百分比；
+     * 实际距离仍会按本次扫动速度与滑动灵敏度缩放。
      * 轨迹不整体平移（旧版绕光标中点），因为用户要求“在光标显示的位置触发”。
      * 贴边时只截短到屏幕内，避免 dispatchGesture 因越界被系统取消。
      */
@@ -2352,8 +2510,16 @@ public class PadAccessibilityService extends AccessibilityService {
         final float startX = cursorX, startY = cursorY;
         int w = screenW(), h = screenH();
         float margin = dp(2);
-        float speedGain = quickSwipeGain(speedDp);
-        float maxLen = dp(PadPrefs.quickSwipeDistanceDp(this)) * speedGain;
+        boolean horizontal = Math.abs(ux) >= Math.abs(uy);
+        float refVel = horizontal ? PadPrefs.flickVelHorizontalDp(this)
+                : PadPrefs.flickVelVerticalDp(this);
+        int baseDistanceDp = horizontal
+                ? PadPrefs.quickSwipeDistanceHorizontalDp(this)
+                : PadPrefs.quickSwipeDistanceVerticalDp(this);
+        int speedPct = horizontal ? PadPrefs.quickSwipeSpeedHorizontalPct(this)
+                : PadPrefs.quickSwipeSpeedVerticalPct(this);
+        float speedGain = quickSwipeGain(speedDp, refVel);
+        float maxLen = dp(baseDistanceDp) * speedGain;
         float allowed = maxLen;
         if (ux > 0.0001f) allowed = Math.min(allowed, (w - margin - startX) / ux);
         if (ux < -0.0001f) allowed = Math.min(allowed, (startX - margin) / -ux);
@@ -2363,13 +2529,18 @@ public class PadAccessibilityService extends AccessibilityService {
         final float endX = startX + ux * allowed;
         final float endY = startY + uy * allowed;
         final float gestureLen = allowed;
-        long baseDuration = 440 - (PadPrefs.quickSwipeStrength(this) - 1) * 38L;
-        long duration = Math.max(60L, Math.min(650L,
-                Math.round(baseDuration / Math.max(0.1f, speedGain))));
+        // 默认 100% 速度对应旧版力度 3（364ms）；旧版力度值已在读取新速度设置时迁移。
+        long baseDuration = 364L;
+        float speedScale = speedPct / 100f;
+        long duration = Math.max(50L, Math.min(1500L,
+                Math.round(baseDuration
+                        / Math.max(0.1f, speedGain * speedScale))));
         Logs.w(this, "svc", "quick swipe inject start=" + Math.round(startX) + ","
                 + Math.round(startY) + " end=" + Math.round(endX) + ","
                 + Math.round(endY) + " len=" + Math.round(gestureLen) + "px speed="
-                + Math.round(speedDp) + " gain=" + String.format(java.util.Locale.US, "%.2f", speedGain)
+                + Math.round(speedDp) + " axis=" + (horizontal ? "h" : "v")
+                + " baseDp=" + baseDistanceDp + " speedPct=" + speedPct
+                + " gain=" + String.format(java.util.Locale.US, "%.2f", speedGain)
                 + " duration=" + duration);
 
         if (gestureLen < dp(6)) {

@@ -305,10 +305,9 @@ public final class RootBridge {
             String out = readAll(p);
             boolean inDisplay0 = false;
             boolean active = false;
-            int stages = 0;
+            Set<String> activeStages = new HashSet<>();
             for (String line : out.split("\n")) {
                 if (line.contains("MultipleSplitRootTaskOrganizer DisplayId=")) {
-                    if (inDisplay0) break;
                     inDisplay0 = line.contains("DisplayId=0");
                     continue;
                 }
@@ -318,10 +317,15 @@ public final class RootBridge {
                 } else if (line.trim().startsWith("mId: STAGE_")
                         && line.contains("mActive: true")
                         && line.contains("mHasRootTask: true")) {
-                    stages++;
+                    // 同一个 stage 会在 organizer 的嵌套 dump 里重复出现，
+                    // 按 STAGE_x 去重，否则 3 个活跃 stage 会被数成 6 个。
+                    String id = line.trim().substring("mId: ".length());
+                    int end = id.indexOf(' ');
+                    if (end > 0) id = id.substring(0, end);
+                    activeStages.add(id);
                 }
             }
-            return active ? stages : 0;
+            return active ? activeStages.size() : 0;
         } catch (Throwable t) {
             Log.w(TAG, "multipleSplitStageCount failed: " + t);
             return 0;

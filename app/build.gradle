@@ -17,8 +17,8 @@ android {
         applicationId "com.mitp.pad"
         minSdk 26
         targetSdk 37
-        versionCode 58
-        versionName "3.2.19"
+        versionCode 60
+        versionName "3.2.21"
     }
 
     compileOptions {

@@ -370,21 +370,63 @@ public final class PadPrefs {
         put(c, "hold_drag_pct", Math.max(40, Math.min(300, v)));
     }
 
-    /** 瞬间滑动最小位移 dp。 */
-    public static int flickDistDp(Context c) { return sp(c).getInt("flick_dp", 30); }
-    public static void setFlickDistDp(Context c, int v) { put(c, "flick_dp", v); }
+    /** 按住后多久开始在光标处按下并进入拖动；无 Root 回退时实际至少 420ms。 */
+    public static int holdDragDelayMs(Context c) {
+        return Math.max(100, Math.min(800, sp(c).getInt("hold_drag_delay", 220)));
+    }
+    public static void setHoldDragDelayMs(Context c, int v) {
+        put(c, "hold_drag_delay", Math.max(100, Math.min(800, v)));
+    }
+
+    /** 瞬间滑动最小位移 dp（上下/斜向主轴）。 */
+    public static int flickDistDp(Context c) {
+        return Math.max(14, Math.min(80, sp(c).getInt("flick_dp", 22)));
+    }
+    public static void setFlickDistDp(Context c, int v) {
+        put(c, "flick_dp", Math.max(14, Math.min(80, v)));
+    }
 
     /** 左右快速滑动单独用更短的最小距离；上下仍沿用 flickDistDp。 */
     public static int flickDistHorizontalDp(Context c) {
-        return sp(c).getInt("flick_dp_h", 20);
+        return Math.max(10, Math.min(80, sp(c).getInt("flick_dp_h", 15)));
     }
     public static void setFlickDistHorizontalDp(Context c, int v) {
-        put(c, "flick_dp_h", v);
+        put(c, "flick_dp_h", Math.max(10, Math.min(80, v)));
     }
 
     /** 快速扫动的过程峰值速度门槛 dp/s。 */
-    public static int flickVelDp(Context c) { return sp(c).getInt("flick_vel", 732); }
-    public static void setFlickVelDp(Context c, int v) { put(c, "flick_vel", v); }
+    public static int flickVelDp(Context c) {
+        return Math.max(400, Math.min(2000, sp(c).getInt("flick_vel", 732)));
+    }
+    public static void setFlickVelDp(Context c, int v) {
+        put(c, "flick_vel", Math.max(400, Math.min(2000, v)));
+    }
+
+    /**
+     * 快速滑动的新默认触发速度：没有改过旧「扫动峰值速度」时用 650；
+     * 改过的旧配置继续沿用旧值，避免升级后突然改变手感。
+     */
+    private static int quickSwipeLegacyVelocityDp(Context c) {
+        return sp(c).contains("flick_vel") ? flickVelDp(c) : 650;
+    }
+
+    /** 左右触发速度；未单独设置时沿用旧配置或新默认 650。 */
+    public static int flickVelHorizontalDp(Context c) {
+        return Math.max(400, Math.min(2000,
+                sp(c).getInt("flick_vel_h", quickSwipeLegacyVelocityDp(c))));
+    }
+    public static void setFlickVelHorizontalDp(Context c, int v) {
+        put(c, "flick_vel_h", Math.max(400, Math.min(2000, v)));
+    }
+
+    /** 上下触发速度；未单独设置时沿用旧配置或新默认 650。 */
+    public static int flickVelVerticalDp(Context c) {
+        return Math.max(400, Math.min(2000,
+                sp(c).getInt("flick_vel_v", quickSwipeLegacyVelocityDp(c))));
+    }
+    public static void setFlickVelVerticalDp(Context c, int v) {
+        put(c, "flick_vel_v", Math.max(400, Math.min(2000, v)));
+    }
 
     /** 整体滑动灵敏度（%）：同时作用于快速滑动距离/力度和按住拖动的移动距离。 */
     public static int swipeSensitivityPct(Context c) {
@@ -392,6 +434,18 @@ public final class PadPrefs {
     }
     public static void setSwipeSensitivityPct(Context c, int v) {
         put(c, "swipe_sensitivity", Math.max(20, Math.min(300, v)));
+    }
+
+    /**
+     * 多分屏边缘移动速度（%）。100 为改动前的基准，默认 70（稍慢）；
+     * 3 个活跃 stage 影响三指平移的持续时间和间隔，更多 stage 影响离屏单步间隔。
+     */
+    public static int multiSplitExploreSpeedPct(Context c) {
+        return Math.max(30, Math.min(150,
+                sp(c).getInt("multi_split_explore_speed", 70)));
+    }
+    public static void setMultiSplitExploreSpeedPct(Context c, int v) {
+        put(c, "multi_split_explore_speed", Math.max(30, Math.min(150, v)));
     }
 
     // ------------------------------------------------------------ 快速滑动
@@ -407,6 +461,53 @@ public final class PadPrefs {
     }
     public static void setQuickSwipeDistanceDp(Context c, int v) {
         put(c, "quick_swipe_distance", Math.max(40, Math.min(520, v)));
+    }
+
+    /** 左右快速滑动注入距离；未单独设置时沿用旧的基础滑动距离。 */
+    public static int quickSwipeDistanceHorizontalDp(Context c) {
+        return Math.max(40, Math.min(520,
+                sp(c).getInt("quick_swipe_distance_h", quickSwipeDistanceDp(c))));
+    }
+    public static void setQuickSwipeDistanceHorizontalDp(Context c, int v) {
+        put(c, "quick_swipe_distance_h", Math.max(40, Math.min(520, v)));
+    }
+
+    /** 上下快速滑动注入距离；未单独设置时沿用旧的基础滑动距离。 */
+    public static int quickSwipeDistanceVerticalDp(Context c) {
+        return Math.max(40, Math.min(520,
+                sp(c).getInt("quick_swipe_distance_v", quickSwipeDistanceDp(c))));
+    }
+    public static void setQuickSwipeDistanceVerticalDp(Context c, int v) {
+        put(c, "quick_swipe_distance_v", Math.max(40, Math.min(520, v)));
+    }
+
+    /**
+     * 旧版「基础触发力度」1~10 级换算成百分比，作为新速度设置的默认值；
+     * 只有用户从未改过力度时才落到默认 100%，改过的旧配置仍保持原注入时长。
+     */
+    private static int legacyQuickSwipeSpeedPct(Context c) {
+        int strength = quickSwipeStrength(c);
+        long oldBaseDuration = 440L - (strength - 1) * 38L;
+        return Math.max(40, Math.min(400,
+                Math.round(36400f / Math.max(1L, oldBaseDuration))));
+    }
+
+    /** 左右快速滑动注入速度（%）。速度越高，注入持续时间越短。 */
+    public static int quickSwipeSpeedHorizontalPct(Context c) {
+        return Math.max(40, Math.min(400,
+                sp(c).getInt("quick_swipe_speed_h", legacyQuickSwipeSpeedPct(c))));
+    }
+    public static void setQuickSwipeSpeedHorizontalPct(Context c, int v) {
+        put(c, "quick_swipe_speed_h", Math.max(40, Math.min(400, v)));
+    }
+
+    /** 上下快速滑动注入速度（%）。速度越高，注入持续时间越短。 */
+    public static int quickSwipeSpeedVerticalPct(Context c) {
+        return Math.max(40, Math.min(400,
+                sp(c).getInt("quick_swipe_speed_v", legacyQuickSwipeSpeedPct(c))));
+    }
+    public static void setQuickSwipeSpeedVerticalPct(Context c, int v) {
+        put(c, "quick_swipe_speed_v", Math.max(40, Math.min(400, v)));
     }
 
     /**

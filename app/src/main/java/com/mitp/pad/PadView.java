@@ -55,6 +55,8 @@ class PadView extends View {
         void onTouchDown();
         /** 抬手/取消：手势结束，服务端恢复被暂停的检测。 */
         void onTouchUp();
+        /** 系统取走触摸（例如多分屏三指手势 pilfer）；服务端决定是否继续跟踪原始手指。 */
+        void onTouchCanceled();
         /** 已确认是慢速拖动，允许显示光标。 */
         void onCursorShow();
         void onIdle();
@@ -627,7 +629,10 @@ class PadView extends View {
                 holdArmed = false;
                 padHoldPending = false;
                 edgeTouch = false;
-                if (listener != null) listener.onTouchUp();
+                if (listener != null) {
+                    if (canceled && !wasArmed) listener.onTouchCanceled();
+                    else listener.onTouchUp();
+                }
                 if (wasArmed && listener != null) {
                     if (canceled) listener.onPressCancel();
                     else listener.onPressEnd();
@@ -711,13 +716,15 @@ class PadView extends View {
         boolean horizontal = Math.abs(ddx) >= Math.abs(ddy);
         int minDist = horizontal ? PadPrefs.flickDistHorizontalDp(getContext())
                 : PadPrefs.flickDistDp(getContext());
-        float v = PadPrefs.flickVelDp(getContext());
+        float v = horizontal ? PadPrefs.flickVelHorizontalDp(getContext())
+                : PadPrefs.flickVelVerticalDp(getContext());
         float finalSpeed = (float) Math.hypot(vx, vy) / density;
         long activeMs = flickMoveStartTime > 0
                 ? Math.max(1L, upTime - flickMoveStartTime)
                 : Math.max(1L, durationMs);
         float avg = distDp * 1000f / activeMs;
-        boolean veryFast = flickPeakSpeedDp >= v * 1.15f;
+        // 稍微超过触发速度的短促扫动也放宽到一半距离，避免“快但略短”被当成移光标。
+        boolean veryFast = flickPeakSpeedDp >= v * 1.05f;
         boolean shortFast = veryFast && activeMs <= 500L;
         float requiredDist = shortFast ? minDist * 0.5f : minDist;
         boolean ok = distDp >= requiredDist
