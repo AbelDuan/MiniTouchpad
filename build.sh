@@ -7,10 +7,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 KS_DIR=$HERE/keystore
 KS=$KS_DIR/minitp.jks
-VCODE=62
-VER=3.2.23
+VCODE=64
+VER=3.3.0
 OUT=$HERE/build
 SRC=$HERE/app/src/main
+LIBS=$HERE/app/libs
 
 rm -rf "$OUT"; mkdir -p "$OUT/res" "$OUT/gen" "$OUT/java" "$OUT/dex" "$HERE/dist"
 
@@ -41,12 +42,12 @@ echo "== 4/7 javac =="
 find "$SRC/java" -name '*.java' > "$OUT/sources.txt"
 echo "  sources: $(wc -l < "$OUT/sources.txt")"
 "$JAVA_HOME/bin/javac" -nowarn -source 17 -target 17 -encoding UTF-8 \
-    -classpath "$ANDROID_JAR:$OUT/gen" \
+    -classpath "$ANDROID_JAR:$OUT/gen:$LIBS/*" \
     -d "$OUT/java" @"$OUT/sources.txt"
 
 echo "== 5/7 d8 =="
 "$JAVA_HOME/bin/java" -cp "$D8_JAR" com.android.tools.r8.D8 --release --min-api 26 --lib "$ANDROID_JAR" \
-    --output "$OUT/dex" $(find "$OUT/java" "$OUT/gen" -name '*.class')
+    --output "$OUT/dex" $(find "$OUT/java" "$OUT/gen" -name '*.class') "$LIBS"/*.jar
 
 echo "== 6/7 组装 APK =="
 cp -f "$OUT/base.apk" "$OUT/app-unsigned.apk"

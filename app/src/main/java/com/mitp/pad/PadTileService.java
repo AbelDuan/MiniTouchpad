@@ -18,7 +18,10 @@ public class PadTileService extends TileService {
     @Override
     public void onClick() {
         super.onClick();
-        boolean next = !PadPrefs.enabled(this);
+        // 服务没绑定（crashed / 刚被杀）时板其实没显示：此时点磁贴应按“打开”处理，
+        // 即使 PadPrefs.enabled 还留着上次的 true，也不能把第一次点击变成关闭。
+        boolean live = PadAccessibilityService.isServiceBound() && PadPrefs.enabled(this);
+        boolean next = !live;
         PadPrefs.setEnabled(this, next);
         PadAccessibilityService.applyEnabled(this);
         refresh();
@@ -48,9 +51,11 @@ public class PadTileService extends TileService {
     private void refresh() {
         Tile t = getQsTile();
         if (t == null) return;
-        t.setState(PadPrefs.enabled(this) ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
+        boolean enabled = PadAccessibilityService.serviceEnabled(this);
+        boolean bound = PadAccessibilityService.isServiceBound();
+        t.setState((enabled && bound && PadPrefs.enabled(this)) ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         if (Build.VERSION.SDK_INT >= 29) {
-            t.setSubtitle(PadAccessibilityService.serviceEnabled(this) ? "已就绪" : "需开启无障碍");
+            t.setSubtitle(!enabled ? "需开启无障碍" : bound ? "已就绪" : "点按恢复");
         }
         t.updateTile();
     }

@@ -28,6 +28,7 @@ variants/
 !app/src/main/res/raw/license.txt
 !app/src/main/res/raw/license_commercial.txt
 !app/src/main/res/raw/notice.txt
+!app/src/main/res/raw/shizuku_license.txt
 fs.html
 
 # 分包校验文件

@@ -7,6 +7,7 @@ import android.provider.Settings;
 import android.util.Log;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -215,6 +216,49 @@ public final class RootBridge {
         return flat.contains(c.getPackageName() + "/" + PadAccessibilityService.class.getName());
     }
 
+    /** 把启用列表里属于本应用的无障碍条目全部摘掉（含 `pkg/.Class` 简写），其它服务原样保留。 */
+    static String withoutOwnAccessibility(Context c, String flat) {
+        if (flat == null || flat.isEmpty()) return "";
+        ComponentName me = new ComponentName(c, PadAccessibilityService.class);
+        StringBuilder sb = new StringBuilder();
+        for (String item : flat.split(":")) {
+            String s = item.trim();
+            if (s.isEmpty()) continue;
+            ComponentName cn = ComponentName.unflattenFromString(s);
+            if (me.equals(cn)) continue;
+            if (sb.length() > 0) sb.append(':');
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    /** 写启用列表。有 WRITE_SECURE_SETTINGS 直接写，否则退回 root 的 settings。 */
+    static boolean writeEnabledAccessibilityServices(Context c, String value) {
+        if (canWriteSecure(c)) {
+            try {
+                return Settings.Secure.putString(c.getContentResolver(),
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, value == null ? "" : value);
+            } catch (Throwable t) {
+                Log.w(TAG, "write a11y list failed: " + t);
+            }
+        }
+        String v = value == null ? "" : value.replace("'", "");
+        return exec("settings put secure enabled_accessibility_services '" + v + "'");
+    }
+
+    /** 把系统无障碍总开关写回 1（摘掉最后一个服务时系统可能把它清成 0）。 */
+    static boolean enableAccessibilitySwitch(Context c) {
+        if (canWriteSecure(c)) {
+            try {
+                return Settings.Secure.putString(c.getContentResolver(),
+                        Settings.Secure.ACCESSIBILITY_ENABLED, "1");
+            } catch (Throwable t) {
+                Log.w(TAG, "write a11y switch failed: " + t);
+            }
+        }
+        return exec("settings put secure accessibility_enabled 1");
+    }
+
     /**
      * 无障碍保活：发现系统启用列表丢了就补回，再把自己的进程优先级和电池策略抬高。
      * 由服务每 120 秒、任务卡片被划掉、开机广播三条路径调用。
@@ -233,41 +277,108 @@ public final class RootBridge {
                 + " android.permission.WRITE_SECURE_SETTINGS");
     }
 
-    /** 保活：oom_score_adj 调到 -800，加 deviceidle 白名单。 */
+    /** Root 或 Shizuku 至少有一个可用。 */
+    static boolean isPrivilegedAvailable() {
+        return isAvailable() || ShizukuBridge.isAvailable();
+    }
+
+    /** 能执行 uid 0 才允许的操作（su 或 Root 启动的 Shizuku）。 */
+    static boolean isRootCapable() {
+        return isAvailable() || ShizukuBridge.isRoot();
+    }
+
+    /** 保活：oom_score_adj=-1000 / renice（需 uid 0）+ deviceidle 白名单、appops、standby。 */
     static boolean keepAlive(Context c) {
         int pid = android.os.Process.myPid();
         String pkg = c.getPackageName();
         // 不把失败藏起来：最后用一次真实状态查询作为返回码，便于设置页和日志判断是否生效。
-        return exec("echo -1000 > /proc/" + pid + "/oom_score_adj 2>/dev/null; "
+        // Shizuku 以 shell 运行时没有权限写别的进程的 oom_score_adj / renice，
+        // 这两条只在 su 或 Root 启动的 Shizuku 下执行；其余保活项 shell 都能做。
+        String cmd = (isRootCapable()
+                ? "echo -1000 > /proc/" + pid + "/oom_score_adj 2>/dev/null; "
+                + "renice -n -20 -p " + pid + " >/dev/null 2>&1; "
+                : "")
                 + "dumpsys deviceidle whitelist +" + pkg + " >/dev/null 2>&1; "
                 + "cmd appops set " + pkg + " RUN_IN_BACKGROUND allow >/dev/null 2>&1; "
                 + "cmd appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1; "
                 + "cmd appops set " + pkg + " START_FOREGROUND allow >/dev/null 2>&1; "
-                + "cmd power set-standby-bucket " + pkg + " active >/dev/null 2>&1; "
-                + "cmd deviceidle whitelist | grep -q '" + pkg + "'");
+                + "cmd activity set-standby-bucket " + pkg + " active >/dev/null 2>&1; "
+                + "cmd activity set-inactive " + pkg + " false >/dev/null 2>&1; "
+                + "cmd deviceidle whitelist | grep -q '" + pkg + "'";
+        return exec(cmd);
     }
 
-    /** 在 Root shell 里执行；返回是否成功。 */
-    private static boolean exec(String cmd) {
-        if (suPath == null && !isAvailable()) return false;
-        String su = suPath;
-        if (su == null) return false;
-        Process p = null;
-        try {
-            p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
-            if (!p.waitFor(EXEC_TIMEOUT_SEC, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                return false;
-            }
-            int code = p.exitValue();
-            if (code != 0) Log.w(TAG, "exec rc=" + code + " cmd=" + cmd);
-            return code == 0;
-        } catch (Throwable t) {
-            Log.w(TAG, "exec failed: " + t);
-            return false;
-        } finally {
-            if (p != null) p.destroy();
+    /** 启动一个特权进程：优先 su，没有 Root 时走 Shizuku 的 shell 进程。 */
+    static Process startProcess(String cmd) throws Exception {
+        if (isAvailable()) {
+            String su = suPath;
+            if (su == null) throw new IOException("su unavailable");
+            return new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
         }
+        if (ShizukuBridge.isAvailable()) {
+            return ShizukuBridge.startProcess(cmd);
+        }
+        throw new IOException("no privileged backend");
+    }
+
+    /** 执行命令并取 stdout（exit 0 才返回内容）；Root 或 Shizuku 均可。 */
+    static String execCapture(String cmd, long timeoutMs) {
+        if (isAvailable()) {
+            String su = suPath;
+            if (su == null) return null;
+            Process p = null;
+            try {
+                p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
+                if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                    p.destroyForcibly();
+                    return null;
+                }
+                if (p.exitValue() != 0) return null;
+                return readAll(p);
+            } catch (Throwable t) {
+                Log.w(TAG, "execCapture failed: " + t);
+                return null;
+            } finally {
+                if (p != null) p.destroy();
+            }
+        }
+        if (ShizukuBridge.isAvailable()) {
+            ShizukuBridge.Result r = ShizukuBridge.exec(cmd, timeoutMs);
+            if (r == null || r.code != 0) return null;
+            return r.out;
+        }
+        return null;
+    }
+
+    /** 在特权 shell 里执行；返回是否成功。 */
+    private static boolean exec(String cmd) {
+        if (isAvailable()) {
+            String su = suPath;
+            if (su == null) return false;
+            Process p = null;
+            try {
+                p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
+                if (!p.waitFor(EXEC_TIMEOUT_SEC, TimeUnit.SECONDS)) {
+                    p.destroyForcibly();
+                    return false;
+                }
+                int code = p.exitValue();
+                if (code != 0) Log.w(TAG, "exec rc=" + code + " cmd=" + cmd);
+                return code == 0;
+            } catch (Throwable t) {
+                Log.w(TAG, "exec failed: " + t);
+                return false;
+            } finally {
+                if (p != null) p.destroy();
+            }
+        }
+        if (ShizukuBridge.isAvailable()) {
+            ShizukuBridge.Result r = ShizukuBridge.exec(cmd, EXEC_TIMEOUT_SEC * 1000L);
+            if (r == null) return false;
+            if (r.code != 0) Log.w(TAG, "shizuku exec rc=" + r.code + " cmd=" + cmd);
+            return r.code == 0;
+        }
+        return false;
     }
 
     private static String readAll(Process p) {
@@ -288,21 +399,12 @@ public final class RootBridge {
      * stageOrder 状态，mActive 且 mHasRootTask 的 stage 才是有效 stage。
      */
     static int multipleSplitStageCount() {
-        if (suPath == null && !isAvailable()) return 0;
-        String su = suPath;
-        if (su == null) return 0;
-        Process p = null;
+        String cmd = "wm shell dump | grep -E "
+                + "'MultipleSplitRootTaskOrganizer DisplayId=|MultipleSplitActive=|"
+                + "^[[:space:]]+mId: STAGE_'";
+        String out = execCapture(cmd, 3000);
+        if (out == null) return 0;
         try {
-            String cmd = "wm shell dump | grep -E "
-                    + "'MultipleSplitRootTaskOrganizer DisplayId=|MultipleSplitActive=|"
-                    + "^[[:space:]]+mId: STAGE_'";
-            p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
-            if (!p.waitFor(3, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                return 0;
-            }
-            if (p.exitValue() != 0) return 0;
-            String out = readAll(p);
             boolean inDisplay0 = false;
             boolean active = false;
             Set<String> activeStages = new HashSet<>();
@@ -329,8 +431,6 @@ public final class RootBridge {
         } catch (Throwable t) {
             Log.w(TAG, "multipleSplitStageCount failed: " + t);
             return 0;
-        } finally {
-            if (p != null) p.destroy();
         }
     }
 
@@ -343,21 +443,12 @@ public final class RootBridge {
      * 这里直接使用系统自带的 moveOffscreenStageToScreen，避免物理手指干扰。
      */
     static int multipleSplitOffscreenIndex(boolean leftSide) {
-        if (suPath == null && !isAvailable()) return -1;
-        String su = suPath;
-        if (su == null) return -1;
         String cmd = "wm shell dump | grep -E "
                 + "'MultipleSplitRootTaskOrganizer DisplayId=|MultipleSplitActive=|"
                 + "offScreenSplitIndex=|stageBounds=|rootBounds='";
-        Process p = null;
+        String out = execCapture(cmd, 3000);
+        if (out == null) return -1;
         try {
-            p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
-            if (!p.waitFor(3, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                return -1;
-            }
-            if (p.exitValue() != 0) return -1;
-            String out = readAll(p);
             boolean inDisplay0 = false;
             boolean active = false;
             List<Rect> bounds = new ArrayList<>();
@@ -421,8 +512,6 @@ public final class RootBridge {
         } catch (Throwable t) {
             Log.w(TAG, "multipleSplitOffscreenIndex failed: " + t);
             return -1;
-        } finally {
-            if (p != null) p.destroy();
         }
     }
 

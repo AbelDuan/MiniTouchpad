@@ -13,7 +13,10 @@ public class ToggleReceiver extends BroadcastReceiver {
     }
 
     static void toggle(Context c) {
-        boolean now = !PadPrefs.enabled(c);
+        // 服务没绑定（crashed / 刚被杀）时板其实没显示：按“打开”处理，
+        // 即使 PadPrefs.enabled 还留着旧 true，也不能第一次点击变成关闭。
+        boolean live = PadAccessibilityService.isServiceBound() && PadPrefs.enabled(c);
+        boolean now = !live;
         PadPrefs.setEnabled(c, now);
         PadAccessibilityService.applyEnabled(c);
         Toast.makeText(c, now ? "迷你触控板已开启" : "迷你触控板已关闭", Toast.LENGTH_SHORT).show();

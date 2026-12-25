@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -24,11 +25,23 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import rikka.shizuku.Shizuku;
+
 /** MIUIX 风格设置页。所有控件用 Ui 帮助类动态构建。 */
 public class MainActivity extends Activity {
 
     private TextView tvStatus;
     private TextView tvRoot;
+    private static final int REQ_SHIZUKU = 4611;
+    private final Shizuku.OnRequestPermissionResultListener shizukuListener =
+            (requestCode, grantResult) -> {
+                if (requestCode != REQ_SHIZUKU) return;
+                runOnUiThread(() -> {
+                    toast(grantResult == PackageManager.PERMISSION_GRANTED
+                            ? "Shizuku 已授权" : "Shizuku 授权被拒绝");
+                    reprobeRoot();
+                });
+            };
     /** Root 是否已探测到（界面据此决定能否直接启用无障碍）。 */
     private boolean rootReady;
     /** Root 总开关的 Switch 引用，探测成功后程序化拨开。 */
@@ -50,6 +63,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        try {
+            Shizuku.addRequestPermissionResultListener(shizukuListener);
+        } catch (Throwable ignored) {
+        }
 
         ScrollView scroll = new ScrollView(this);
         scrollRoot = scroll;
@@ -659,26 +676,31 @@ public class MainActivity extends Activity {
     /** 置顶的 Root 卡片：状态 + 重新检测 + 总开关 + 一键启用无障碍 + 保活。 */
     private LinearLayout buildRootCard() {
         LinearLayout c = Ui.card(this);
-        c.addView(Ui.section(this, "6 · Root 与保活"));
+        c.addView(Ui.section(this, "6 · Root / Shizuku 与保活"));
 
         tvRoot = new TextView(this);
         tvRoot.setTextSize(13);
         tvRoot.setTextColor(Ui.SUB);
         tvRoot.setPadding((int) dp(2), (int) dp(6), (int) dp(2), (int) dp(10));
-        tvRoot.setText("正在检测 Root…");
+        tvRoot.setText("正在检测 Root / Shizuku…");
         c.addView(tvRoot);
 
         c.addView(Ui.clickRow(this, "重新检测授权状态",
-                "KernelSU / adb 已完成一次授权时点这里", this::reprobeRoot));
+                "KernelSU / Shizuku 授权后点这里", this::reprobeRoot));
+        c.addView(Ui.clickRow(this, "授权 Shizuku",
+                "无 Root 时用 Shizuku 执行系统命令（需先启动 Shizuku）",
+                this::requestShizukuPermission));
+        c.addView(Ui.clickRow(this, "打开 Shizuku",
+                "启动 Shizuku 管理器", this::openShizukuManager));
         c.addView(Ui.clickRow(this, "如何一次性授权",
                 "看需要执行哪条命令（root / adb 均可）", this::showGrantHelp));
 
-        swRoot = Ui.switchRowInto(this, c, "Root 增强总开关",
+        swRoot = Ui.switchRowInto(this, c, "Root / Shizuku 增强总开关",
                 "自动开启无障碍 + 保活，免手动跳系统设置", PadPrefs.rootEnabled(this), v -> {
                     if (suppressRootToggle) return;
                     PadPrefs.setRootEnabled(this, v);
                     if (v && !rootReady) {
-                        toast("尚未检测到 Root，请先在 KernelSU 里给本应用授权");
+                        toast("尚未检测到 Root 或 Shizuku 授权");
                         return;
                     }
                     if (v) applyRootEnable();
@@ -689,14 +711,15 @@ public class MainActivity extends Activity {
 
         c.addView(Ui.switchRow(this, "启用时自动开无障碍", "不用手动去设置里拨开关",
                 PadPrefs.rootAutoA11y(this), v -> PadPrefs.setRootAutoA11y(this, v)));
-        c.addView(Ui.switchRow(this, "保活", "有 su 调 oom 优先级；无 su 引导加电池白名单",
+        c.addView(Ui.switchRow(this, "保活", "Root / Shizuku 调优先级与白名单；无特权时引导加电池白名单",
                 PadPrefs.rootKeepAlive(this), v -> {
                     PadPrefs.setRootKeepAlive(this, v);
                     if (v) requestBatteryWhitelist();
                 }));
         c.addView(Ui.note(this,
                 "没有 Root 也能用：普通模式下无障碍功能完整，只是需要手动开一次无障碍服务。"
-                + "按住拖动直连注入需要 KernelSU 超级用户里勾选本应用；未授权时自动退回无障碍长按。"));
+                + "有 Shizuku 授权时，自动开无障碍、保活、多分屏与按住拖动直连注入也会启用；"
+                + "Shizuku 以 shell 运行时 oom/renice 仍需 Root（Shizuku 以 Root 启动即可）。"));
         return c;
     }
 
@@ -704,10 +727,10 @@ public class MainActivity extends Activity {
     private void startRootProbe() {
         final boolean canSec = RootBridge.canWriteSecure(this);
         RootBridge.probeAsync((suOk, detail) -> runOnUiThread(() -> {
-            boolean ok = canSec || suOk;
+            boolean ok = canSec || suOk || ShizukuBridge.isAvailable();
             rootReady = ok;
             refreshRootUi(canSec, suOk, detail);
-            if (suOk && PadPrefs.pressDrag(this)) InjectorClient.ensure(this);
+            if (ok && PadPrefs.pressDrag(this)) InjectorClient.ensure(this);
             if (ok) {
                 // 首次检测到 Root：自动打开增强总开关，让用户进页面即用，
                 // 不用先去拨开关、也不用跳系统设置。只做一次。
@@ -732,14 +755,14 @@ public class MainActivity extends Activity {
     private void reprobeRoot() {
         if (tvRoot != null) {
             tvRoot.setTextColor(Ui.SUB);
-            tvRoot.setText("正在检测 Root…");
+            tvRoot.setText("正在检测 Root / Shizuku…");
         }
         final boolean canSec = RootBridge.canWriteSecure(this);
         RootBridge.probeAsync((suOk, detail) -> runOnUiThread(() -> {
-            boolean ok = canSec || suOk;
+            boolean ok = canSec || suOk || ShizukuBridge.isAvailable();
             rootReady = ok;
             refreshRootUi(canSec, suOk, detail);
-            if (suOk && PadPrefs.pressDrag(this)) InjectorClient.ensure(this);
+            if (ok && PadPrefs.pressDrag(this)) InjectorClient.ensure(this);
             if (ok && PadPrefs.rootEnabled(this)
                     && ((PadPrefs.rootAutoA11y(this)
                     && !PadAccessibilityService.serviceEnabled(this))
@@ -778,7 +801,8 @@ public class MainActivity extends Activity {
                         + "任选一种执行一次（root shell 或 adb shell 均可）：\n\n"
                         + "pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS\n\n"
                         + "执行完回到本页点「重新检测授权状态」，之后进页面会自动启用无障碍，"
-                        + "不需要再 Root、也不跳系统设置。";
+                        + "不需要再 Root、也不跳系统设置。\n\n"
+                        + "没有 Root：启动 Shizuku 后在本页点「授权 Shizuku」即可。";
         new AlertDialog.Builder(this)
                 .setTitle("一次性授权（只需做一次）")
                 .setMessage(msg)
@@ -812,27 +836,66 @@ public class MainActivity extends Activity {
 
     private void refreshRootUi(boolean canSec, boolean suOk, String detail) {
         if (tvRoot == null) return;
+        ShizukuBridge.logStatus(this);
+        boolean sh = ShizukuBridge.isAvailable();
+        boolean shRun = ShizukuBridge.isRunning();
         if (canSec) {
             tvRoot.setTextColor(Ui.ACCENT);
             tvRoot.setText("已授权 ✓ 可直接启用无障碍（无需 Root、不跳系统设置）");
         } else if (suOk) {
             tvRoot.setTextColor(Ui.ACCENT);
             tvRoot.setText("Root 可用（" + detail + "），可直接启用无障碍");
+        } else if (sh) {
+            tvRoot.setTextColor(Ui.ACCENT);
+            tvRoot.setText("Shizuku 已授权（" + (ShizukuBridge.isRoot() ? "Root" : "shell")
+                    + "），可直接启用无障碍与保活");
+        } else if (shRun) {
+            tvRoot.setTextColor(Ui.WARN);
+            tvRoot.setText("Shizuku 运行中但未授权，点「授权 Shizuku」允许本应用");
         } else {
             tvRoot.setTextColor(Ui.WARN);
-            tvRoot.setText("未获得授权。点下面「如何一次性授权」，执行一次命令即可全自动。");
+            tvRoot.setText("未获得授权。可 Root，或启动 Shizuku 后点「授权 Shizuku」。");
+        }
+    }
+
+    private void requestShizukuPermission() {
+        if (!ShizukuBridge.isRunning()) {
+            toast("Shizuku 未运行，请先启动 Shizuku");
+            return;
+        }
+        if (ShizukuBridge.hasPermission()) {
+            toast("Shizuku 已授权");
+            reprobeRoot();
+            return;
+        }
+        if (!ShizukuBridge.requestPermission(REQ_SHIZUKU)) {
+            toast("请求 Shizuku 授权失败");
+        }
+    }
+
+    private void openShizukuManager() {
+        Intent i = getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+        if (i == null) i = getPackageManager().getLaunchIntentForPackage("com.spark.adb");
+        if (i == null) {
+            toast("未找到 Shizuku 管理器");
+            return;
+        }
+        try {
+            startActivity(i);
+        } catch (Exception e) {
+            toast("打开 Shizuku 失败");
         }
     }
 
     /** 后台执行 Root 启用无障碍（+保活），完成后回主线程更新状态。 */
     private void applyRootEnable() {
         if (!rootReady) {
-            toast("尚未检测到 Root");
+            toast("尚未检测到 Root 或 Shizuku 授权");
             return;
         }
         if (tvRoot != null) {
             tvRoot.setTextColor(Ui.SUB);
-            tvRoot.setText("正在通过 Root 启用无障碍…");
+            tvRoot.setText("正在通过 Root / Shizuku 启用无障碍…");
         }
         new Thread(() -> {
             boolean a11y = RootBridge.isAccessibilityEnabled(MainActivity.this)
@@ -845,8 +908,8 @@ public class MainActivity extends Activity {
                     tvRoot.setTextColor(a11y ? Ui.ACCENT : Ui.WARN);
                     tvRoot.setText(a11y
                             ? (keep ? "无障碍与保活已生效 ✓"
-                            : "无障碍已开启 ✓（保活需要 su 或可用的内核 Root 通道）")
-                            : "Root 启用无障碍失败，请到系统设置手动开启");
+                            : "无障碍已开启 ✓（保活需要 Root 或 Shizuku）")
+                            : "启用无障碍失败，请到系统设置手动开启");
                 }
                 refresh();
             });
@@ -963,6 +1026,14 @@ public class MainActivity extends Activity {
             cm.setPrimaryClip(android.content.ClipData.newPlainText("cmd", text));
             toast("已复制");
         }
+    }
+
+    @Override protected void onDestroy() {
+        try {
+            Shizuku.removeRequestPermissionResultListener(shizukuListener);
+        } catch (Throwable ignored) {
+        }
+        super.onDestroy();
     }
 
     @Override protected void onResume() {

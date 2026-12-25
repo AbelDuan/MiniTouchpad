@@ -115,6 +115,9 @@ public class AboutActivity extends Activity {
         c2.addView(Ui.clickRow(this, "查看 NOTICE",
                 "版权、署名与二次开发说明", () ->
                         showTextDialog("NOTICE", R.raw.notice)));
+        c2.addView(Ui.clickRow(this, "查看 Shizuku API 许可证",
+                "MIT · RikkaW", () ->
+                        showTextDialog("Shizuku API (MIT)", R.raw.shizuku_license)));
         root.addView(c2);
 
         LinearLayout c3 = Ui.card(this);

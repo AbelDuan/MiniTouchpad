@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Choreographer;
@@ -298,7 +299,8 @@ public class PadAccessibilityService extends AccessibilityService {
         if (keepAliveWatchStarted) return;
         keepAliveWatchStarted = true;
         lifeHandler.removeCallbacks(keepAliveTick);
-        lifeHandler.postDelayed(keepAliveTick, 120_000L);
+        // 连接后先立刻跑一次（之前等 120 秒，刚连接就遇到低内存就保不上），之后每 120 秒一轮。
+        lifeHandler.post(keepAliveTick);
     }
 
     private void stopKeepAliveWatchdog() {
@@ -824,6 +826,58 @@ public class PadAccessibilityService extends AccessibilityService {
         attach();
     }
 
+    /** 无障碍服务当前是否由系统绑定着（只有绑定后 instance 才非空）。 */
+    static boolean isServiceBound() { return instance != null; }
+
+    private static final Object REBIND_LOCK = new Object();
+    private static final long REBIND_SPACING_MS = 2500L;
+    private static long lastEnsureBoundAt;
+
+    /**
+     * 唤醒自愈：服务没绑定时（系统把它记进 Crashed services，或启用项被清掉），
+     * 先补 root 保活，再把启用列表里自己的条目「摘掉→写回」，让系统重新读取并绑定。
+     * 已绑定（instance 非空）时什么都不做。
+     */
+    static void ensureBound(Context c) {
+        if (c == null || instance != null) return;
+        final Context app = c.getApplicationContext();
+        synchronized (REBIND_LOCK) {
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastEnsureBoundAt < REBIND_SPACING_MS) return;
+            lastEnsureBoundAt = now;
+        }
+        new Thread(() -> {
+            try {
+                if (instance != null) return;
+                // 保活单独起线程：su 探测慢/未授权时不能拖住后面的无障碍重绑。
+                if (PadPrefs.rootEnabled(app) && PadPrefs.rootKeepAlive(app)) {
+                    new Thread(() -> RootBridge.keepAlive(app), "a11y-keepalive").start();
+                }
+                if (!RootBridge.isAccessibilityEnabled(app)) {
+                    if (PadPrefs.rootEnabled(app) && PadPrefs.rootAutoA11y(app)) {
+                        RootBridge.autoEnableAccessibility(app);
+                        Logs.w(app, "svc", "ensureBound: not listed, re-enabled in a11y list");
+                    }
+                    return;
+                }
+                // 在启用列表里但没绑定：Crashed services 不会因为原样写回而消失。
+                // 必须先把本应用条目摘掉、等系统处理，再写回，才能清掉 crashed 并重新绑定。
+                String cur = Settings.Secure.getString(app.getContentResolver(),
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+                String without = RootBridge.withoutOwnAccessibility(app, cur);
+                boolean r1 = RootBridge.writeEnabledAccessibilityServices(app, without);
+                Thread.sleep(800L);
+                String me = app.getPackageName() + "/" + PadAccessibilityService.class.getName();
+                String back = without.isEmpty() ? me : without + ":" + me;
+                boolean r2 = RootBridge.writeEnabledAccessibilityServices(app, back);
+                RootBridge.enableAccessibilitySwitch(app);
+                Logs.w(app, "svc", "ensureBound: a11y list rewritten r1=" + r1 + " r2=" + r2);
+            } catch (Throwable t) {
+                Logs.w(app, "svc", "ensureBound failed: " + t);
+            }
+        }, "a11y-ensure-bound").start();
+    }
+
     /** 由 Receiver / ToggleActivity 调用；服务不在时也可排队等待。 */
     static void handleControl(Context c, String mode, String side,
                               float x, float y, float yFraction) {
@@ -839,25 +893,13 @@ public class PadAccessibilityService extends AccessibilityService {
             PadPrefs.setEnabled(c, false);
             return;
         }
-        if ("toggle".equals(m) && PadPrefs.enabled(c)) {
-            PadPrefs.clearPendingShow(c);
-            PadPrefs.clearTemporaryState(c);
-            PadPrefs.setEnabled(c, false);
-            return;
-        }
-        // 打开：按当前屏幕状态的录制位置显示，服务连接时 attach 应用。
+        // 服务没绑定 = 板现在根本没显示（PadPrefs.enabled 可能还是旧的 true）。
+        // 除明确的关闭请求外，一律按“打开”处理，不能因为旧值把唤醒请求翻转成关闭。
         PadPrefs.clearTempPosition(c);
         if (side != null) PadPrefs.setLastControlSide(c, side);
         PadPrefs.setPendingShow(c, "", Float.NaN, Float.NaN, Float.NaN);
         PadPrefs.setEnabled(c, true);
-        // 如果无障碍已开，系统会自行绑定；若没开且已配置自动授权，尝试拉一下。
-        if (!PadAccessibilityService.serviceEnabled(c) && PadPrefs.rootEnabled(c)
-                && PadPrefs.rootAutoA11y(c)) {
-            new Thread(() -> {
-                RootBridge.autoEnableAccessibility(c.getApplicationContext());
-                RootBridge.keepAlive(c.getApplicationContext());
-            }, "edge-enable-a11y").start();
-        }
+        ensureBound(c);
     }
 
     /** 完全隐藏板与光标，只留透明热区，实现「不用时无感」。 */
@@ -2588,7 +2630,15 @@ public class PadAccessibilityService extends AccessibilityService {
     /** 设置页改样式/尺寸/透明度/热区后调用：立即生效。 */
     static void applyEnabled(Context c) {
         PadAccessibilityService s = instance;
-        if (s == null) return;
+        if (s == null) {
+            if (PadPrefs.enabled(c)) {
+                ensureBound(c);
+            } else {
+                PadPrefs.clearPendingShow(c);
+                PadPrefs.clearTemporaryState(c);
+            }
+            return;
+        }
         if (!PadPrefs.enabled(c)) {
             // 当前屏幕的总开关关闭属于“完全隐藏”：临时拖动位置失效，
             // 下次打开回到当前屏幕状态/该侧录制的位置。闲置靠边收起不走这里。

@@ -66,23 +66,21 @@ final class InjectorClient {
         }
         new Thread(() -> {
             try {
-                if (!startRoot()) Logs.w(ctx, "inject", "root 直连注入不可用");
+                if (!startPrivileged()) Logs.w(ctx, "inject", "特权直连注入不可用（Root / Shizuku）");
             } finally {
                 synchronized (LOCK) { starting = false; }
             }
         }, "injector-start").start();
     }
 
-    private static boolean startRoot() {
+    private static boolean startPrivileged() {
         try {
-            if (RootBridge.suPath() == null && !RootBridge.isAvailable()) return false;
-            String su = RootBridge.suPath();
-            if (su == null) return false;
+            if (!RootBridge.isPrivilegedAvailable()) return false;
             String cmd = "CLASSPATH=" + ctx.getPackageCodePath()
                     + " /system/bin/app_process /system/bin com.mitp.pad.InjectorMain";
-            Process p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start();
+            Process p = RootBridge.startProcess(cmd);
             BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
-            String hello = r.readLine(); // 助手起来先回一行 OK
+            String hello = readLineTimeout(r, 4000L); // 助手起来先回一行 OK
             if (!"OK".equals(hello)) {
                 Logs.w(ctx, "inject", "helper said: " + hello);
                 p.destroy();
@@ -93,12 +91,31 @@ final class InjectorClient {
                 out = p.getOutputStream();
             }
             new Thread(() -> drain(p, r), "injector-drain").start();
-            Logs.w(ctx, "inject", "backend=root");
+            Logs.w(ctx, "inject", "backend=" + (RootBridge.isAvailable() ? "root" : "shizuku"));
             return true;
         } catch (Exception e) {
-            Logs.w(ctx, "inject", "root start failed: " + e);
+            Logs.w(ctx, "inject", "privileged start failed: " + e);
             return false;
         }
+    }
+
+    /** 读一行但最多等 timeoutMs；Shizuku 远端进程起不来时不能把启动线程永久卡住。 */
+    private static String readLineTimeout(BufferedReader r, long timeoutMs) {
+        final String[] line = new String[1];
+        Thread t = new Thread(() -> {
+            try {
+                line[0] = r.readLine();
+            } catch (Exception ignored) {
+            }
+        }, "injector-hello");
+        t.setDaemon(true);
+        t.start();
+        try {
+            t.join(timeoutMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return line[0];
     }
 
     /** 不读助手输出会把它卡死在管道写满上；输出只作诊断日志。 */

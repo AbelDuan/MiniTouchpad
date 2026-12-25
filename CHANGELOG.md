@@ -1,5 +1,21 @@
 # 更新记录
 
+## 3.3.0
+
+- 接入 Shizuku（标准 Shizuku API 13.1.5）：没有 Root 时，用 Shizuku 的 shell 身份执行原本依赖 su 的操作——自动开关无障碍、保活（deviceidle 白名单 / appops / standby / inactive）、多分屏查询与移动、按住拖动直连注入助手。
+- 主界面新增「授权 Shizuku」「打开 Shizuku」与状态显示；Root 与 Shizuku 任一可用即视为增强就绪。
+- Shizuku 以 shell 运行时，`oom_score_adj` / `renice` 仍需 Root（Shizuku 以 Root 启动时同样可用）；其余能力不受影响。
+- 修正 `renice` 参数写法（`renice -n -20 -p`）。
+- 版本更新到 3.3.0（64）。
+
+## 3.2.24
+
+- 唤醒自愈：手势（HyperEdge 广播）、控制中心磁贴、快捷方式/开关请求在无障碍服务被系统解绑（Crashed services）时，不再只改开关状态；先把启用列表里的自己摘掉再写回，让系统清掉 crashed 并立即重新绑定，随后按原定位置显示触控板。
+- 服务没绑定时的唤醒一律按“打开”处理，不再因为旧的 `enabled=true` 被 toggle 成关闭。
+- 磁贴状态以“服务已绑定且已开启”为准；服务掉线时显示「点按恢复」，点一下即可自愈。
+- Root 保活：服务连接后立刻执行一次（之前要等 120 秒），新增 `renice -20`、`cmd activity set-standby-bucket active`、`set-inactive false`，并修正原来无效的 standby 命令；广播/磁贴唤醒进程时也先套保活再重绑。
+- 版本更新到 3.2.24（63）。
+
 ## 3.2.23
 
 - 快速滑动改为只由触控时长判定：新增「短触滑动时长」（60–500ms，默认 200ms），从落指到抬手不超过该时长且已经产生指向性移动时按快速滑动处理。
