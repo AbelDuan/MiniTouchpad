@@ -70,6 +70,8 @@ public class PadAccessibilityService extends AccessibilityService {
     private int lastW, lastH;
 
     private boolean systemObstructed;
+    /** attach 时如果已经处于全屏隐藏场景，不再给“进入全屏”的延迟宽限，直接隐藏。 */
+    private boolean skipFullscreenGraceOnce;
     /** 进入全屏/游戏全屏的时刻；0 表示当前不在等待隐藏。 */
     private long fullscreenHideSince;
     private final Runnable fullscreenHideCheck = this::updateObstruction;
@@ -387,24 +389,24 @@ public class PadAccessibilityService extends AccessibilityService {
         }
         // 侧边手势要求“显示”时，即使之前自动收起成小点，也直接展开到目标位置。
         if (PadPrefs.hasPendingShow(this)) collapsed = false;
-        systemObstructed = false;
         fullscreenHideSince = 0;
+        boardHidden = false;
         addCursorWindow();
         addPadWindow();
         attached = true;
         startEvdev();
         Logs.w(this, "svc", "attached: pad=" + (pad != null) + " collapsed=" + collapsed);
-        boardHidden = false;
         boolean hadPending = PadPrefs.hasPendingShow(this);
         applyPendingShow();
         if (!collapsed && !hadPending && !PadPrefs.hasTempPosition(this)) {
             placeOnProfile(profile, placementSide(), false);
         }
-        scheduleObstructionCheck();
+        // 立刻按当前窗口状态判定一次，避免 attach 后先闪一下悬浮板/收起半圆再被隐藏。
+        skipFullscreenGraceOnce = true;
+        updateObstruction();
+        skipFullscreenGraceOnce = false;
         schedulePoll();
         scheduleIdleHide();
-        syncCollapsedTouchProxy();
-        syncPadKeyProxy();
     }
 
     private void detach() {
@@ -418,7 +420,7 @@ public class PadAccessibilityService extends AccessibilityService {
         removeWin(cursorRoot); cursorRoot = null; cursorDot = null;
         stopEvdev();
         removeWin(pad); pad = null;
-        attached = false; systemObstructed = false; padDragging = false;
+        attached = false; padDragging = false;
         imeDocked = false;
         fullscreenHideSince = 0;
     }
@@ -473,6 +475,8 @@ public class PadAccessibilityService extends AccessibilityService {
         if (collapsed) collapsedPos(sizePx);
         clampPad(false);
         wm.addView(pad, padLp);
+        // 场景隐藏期间新建的窗口也必须是不可见的，不能等下一次遮挡轮询再藏。
+        if (systemObstructed || boardHidden) pad.setVisibility(View.INVISIBLE);
     }
 
     private int edgeMargin() { return (int) dp(16); }
@@ -1506,20 +1510,24 @@ public class PadAccessibilityService extends AccessibilityService {
 
     private boolean shouldHide(List<AccessibilityWindowInfo> ws) {
         scanWindows(ws);
+        boolean forceShow = !foregroundPkg.isEmpty()
+                && PadPrefs.forceShowApps(this).contains(foregroundPkg);
         // 全屏/游戏统一用「状态栏窗口消失或压成 0 高」判定
         boolean fullscreenWanted = (PadPrefs.hideScene(this, 3) || PadPrefs.hideScene(this, 4))
-                && winFullscreen();
+                && winFullscreen() && !forceShow;
         if (!fullscreenWanted) {
             fullscreenHideSince = 0;
             scheduleFullscreenHide(0);
         } else if (fullscreenHideSince == 0) {
-            fullscreenHideSince = SystemClock.uptimeMillis();
+            long now = SystemClock.uptimeMillis();
+            int delaySec = PadPrefs.fullscreenHideDelaySec(this);
+            fullscreenHideSince = skipFullscreenGraceOnce && delaySec > 0
+                    ? now - delaySec * 1000L : now;
         }
 
         if (screenOff && PadPrefs.hideScene(this, 0)) return true;
         if (keyguardLocked() && PadPrefs.hideScene(this, 0)) return true;
-        if (shadeOpen && PadPrefs.hideScene(this, 2)) return true;
-        if (PadPrefs.hideScene(this, 1) && winIme) return true;
+        // 现有「应用名单」的单独隐藏保持最高优先级；额外显示白名单不覆盖它。
         if (PadPrefs.hideScene(this, 5)) {
             java.util.Set<String> listed = PadPrefs.hiddenApps(this);
             if (PadPrefs.appListWhitelist(this)) {
@@ -1532,6 +1540,10 @@ public class PadAccessibilityService extends AccessibilityService {
                 return true;
             }
         }
+        // 额外显示白名单：跳过输入法/通知栏/全屏视频/游戏这些场景隐藏。
+        if (forceShow) return false;
+        if (shadeOpen && PadPrefs.hideScene(this, 2)) return true;
+        if (PadPrefs.hideScene(this, 1) && winIme) return true;
 
         if (fullscreenWanted) {
             int delaySec = PadPrefs.fullscreenHideDelaySec(this);

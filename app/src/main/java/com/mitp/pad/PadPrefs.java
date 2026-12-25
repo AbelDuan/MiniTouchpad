@@ -23,6 +23,7 @@ public final class PadPrefs {
     private static final String FILE = "pad";
     private static SharedPreferences instance;
     private static Set<String> hiddenCache;      // 自动隐藏应用名单
+    private static Set<String> forceShowCache;   // 场景隐藏时仍强制显示的应用
 
     private PadPrefs() {}
 
@@ -532,6 +533,20 @@ public final class PadPrefs {
         put(c, "short_touch_swipe_ms", Math.max(60, Math.min(500, v)));
     }
 
+    /** 光标移动后手指几乎静止，等待多久自动在光标处单击。 */
+    public static boolean clickHoldEnabled(Context c) {
+        return sp(c).getBoolean("click_hold_enabled", true);
+    }
+    public static void setClickHoldEnabled(Context c, boolean v) {
+        put(c, "click_hold_enabled", v);
+    }
+    public static int clickHoldDelayMs(Context c) {
+        return Math.max(500, Math.min(3000, sp(c).getInt("click_hold_delay_ms", 1000)));
+    }
+    public static void setClickHoldDelayMs(Context c, int v) {
+        put(c, "click_hold_delay_ms", Math.max(500, Math.min(3000, v)));
+    }
+
     /**
      * 快速滑动结束后光标停在哪里：
      * false = 回到触发起始点（旧版行为），true = 停在动作终点。
@@ -599,6 +614,20 @@ public final class PadPrefs {
     public static void setHiddenApps(Context c, Set<String> apps) {
         put(c, "hidden_apps", join(apps));
         hiddenCache = null;
+    }
+
+    /**
+     * 额外显示白名单：这些应用即使处于全屏视频/游戏、输入法、通知栏等场景隐藏条件，
+     * 也继续显示悬浮球。屏幕关闭/锁屏与现有「应用名单」的单独隐藏仍然优先。
+     */
+    public static Set<String> forceShowApps(Context c) {
+        if (forceShowCache != null) return forceShowCache;
+        forceShowCache = parseSet(sp(c).getString("force_show_apps", ""));
+        return forceShowCache;
+    }
+    public static void setForceShowApps(Context c, Set<String> apps) {
+        put(c, "force_show_apps", join(apps));
+        forceShowCache = null;
     }
 
     // ----------------------------------------------------------- Root 增强层

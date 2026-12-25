@@ -285,6 +285,18 @@ public class MainActivity extends Activity {
                 + "实际距离/时长仍会按手指扫动速度与「滑动灵敏度」缩放，"
                 + "动作始终从触发起始时的光标位置开始。"));
 
+        c.addView(subHeader("移动后静止单击"));
+        c.addView(Ui.switchRow(this, "移动后静止单击",
+                "光标移动后手指停住不动，延迟结束在光标处单击；不需抬手再点",
+                PadPrefs.clickHoldEnabled(this),
+                v -> PadPrefs.setClickHoldEnabled(this, v)));
+        c.addView(Ui.seekRow(this, "静止单击延迟", "ms", 500, 3000,
+                PadPrefs.clickHoldDelayMs(this),
+                v -> PadPrefs.setClickHoldDelayMs(this, v)));
+        c.addView(Ui.note(this, "移动过光标后，手指几乎停住并保持达到该延迟，就在当前光标位置单击一次。"
+                + "延迟 500–3000ms，默认 1000ms；期间再次明显移动会重新计时。"
+                + "用于避免长距离移动后抬手、触控板回位造成的手指位置不一致。"));
+
         c.addView(subHeader("按住 / 长按 / 文字选择"));
         c.addView(Ui.switchRow(this, "Root 直连按住拖动",
                 "上游 v2.0.0 同款；没有 Root 时自动退回无障碍按住",
@@ -623,6 +635,12 @@ public class MainActivity extends Activity {
         c.addView(Ui.note(this, "进入全屏视频或游戏全屏后，等待设定秒数再隐藏；默认 5 秒，0 秒为立即隐藏。"));
         c.addView(Ui.clickRow(this, "应用名单（黑名单 / 白名单）",
                 "搜索 · 系统应用筛选 · 只列有界面应用", this::chooseHiddenApps));
+        c.addView(Ui.clickRow(this, "额外显示白名单",
+                "这些应用在全屏等隐藏场景下仍显示悬浮球",
+                this::chooseForceShowApps));
+        c.addView(Ui.note(this, "额外显示白名单只覆盖场景隐藏（全屏视频/游戏、输入法、通知栏）；"
+                + "熄屏/锁屏和上面「应用名单」的单独隐藏仍然优先。"
+                + "例如把某个游戏或视频应用加入后，它即使处于全屏也会继续显示悬浮球。"));
         root.addView(c);
     }
 
@@ -990,6 +1008,10 @@ public class MainActivity extends Activity {
 
     private void chooseHiddenApps() {
         startActivity(new Intent(this, AppListActivity.class));
+    }
+
+    private void chooseForceShowApps() {
+        startActivity(new Intent(this, AppListActivity.class).putExtra("mode", "force_show"));
     }
 
     /** 磁贴添加指引。 */

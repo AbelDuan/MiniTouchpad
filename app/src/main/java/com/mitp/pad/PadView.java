@@ -71,6 +71,8 @@ class PadView extends View {
     private static final float PAD_HOLD_SLOP_DP = 12f;
     private static final float TAP_SLOP_DP = 20f;
     private static final long TAP_MAX_MS = 300;
+    /** 移动后静止单击：手指相对静止锚点的允许抖动，超过才算又移动了。 */
+    private static final float CLICK_HOLD_SLOP_DP = 6f;
     /** 只显示中心手柄时用 0.38；双环时内圈放大到 0.62，外圈不再占掉大半。 */
     private static final float KNOB_RATIO_SINGLE = 0.38f;
     private static final float KNOB_RATIO_DUAL = 0.62f;
@@ -135,12 +137,18 @@ class PadView extends View {
     /** 本次内容手势开始明显移动的时刻；只用于触发滑动后的注入速度换算。 */
     private long flickMoveStartTime;
     private boolean multiFinger;
+    /** 移动后静止单击：手指停住后延迟到点在光标处单击。 */
+    private final float clickHoldSlop;
+    private boolean clickHoldPending;
+    private boolean clickHoldFired;
+    private float clickHoldAnchorX, clickHoldAnchorY;
 
     PadView(Context c, int alphaPercent, int style) {
         super(c);
         density = c.getResources().getDisplayMetrics().density;
         slop = SLOP_DP * density;
         tapSlop = TAP_SLOP_DP * density;
+        clickHoldSlop = CLICK_HOLD_SLOP_DP * density;
         this.alphaPercent = Math.max(10, Math.min(100, alphaPercent));
         this.ringAlphaPercent = Math.max(10, Math.min(100,
                 PadPrefs.ringAlphaPercent(c)));
@@ -346,6 +354,64 @@ class PadView extends View {
         spring.start();
     }
 
+    /** 移动后手指几乎静止达到延迟：在光标处自动单击一次。 */
+    private final Runnable clickHoldRunnable = this::fireClickHold;
+
+    private void fireClickHold() {
+        if (!clickHoldPending) return;
+        if (multiFinger || draggingPad || holdArmed || edgeTouch) {
+            clickHoldPending = false;
+            return;
+        }
+        clickHoldPending = false;
+        clickHoldFired = true;
+        // 延迟单击优先于长按挪板，避免静止等待期间突然进入挪板态。
+        padHoldPending = false;
+        handler.removeCallbacks(padHoldRunnable);
+        if (listener != null) listener.onClick();
+    }
+
+    private void cancelClickHold() {
+        clickHoldPending = false;
+        handler.removeCallbacks(clickHoldRunnable);
+    }
+
+    /**
+     * 光标已经移动过之后，手指停在锚点附近不动：保持达到设置延迟就触发单击。
+     * 抖动在 clickHoldSlop 内不重置计时；明显移动则从新位置重新计时。
+     */
+    private void armClickHold(float x, float y) {
+        if (!PadPrefs.clickHoldEnabled(getContext())) return;
+        if (!moved || multiFinger || draggingPad || holdArmed || edgeTouch) {
+            cancelClickHold();
+            return;
+        }
+        if (padHoldPending) {
+            padHoldPending = false;
+            handler.removeCallbacks(padHoldRunnable);
+        }
+        if (!clickHoldPending) {
+            if (clickHoldFired) {
+                if ((float) Math.hypot(x - clickHoldAnchorX, y - clickHoldAnchorY)
+                        < clickHoldSlop) return;
+                clickHoldFired = false;
+            }
+            clickHoldPending = true;
+            clickHoldAnchorX = x;
+            clickHoldAnchorY = y;
+            handler.removeCallbacks(clickHoldRunnable);
+            handler.postDelayed(clickHoldRunnable, PadPrefs.clickHoldDelayMs(getContext()));
+            return;
+        }
+        if (clickHoldFired) return;
+        if ((float) Math.hypot(x - clickHoldAnchorX, y - clickHoldAnchorY) >= clickHoldSlop) {
+            clickHoldAnchorX = x;
+            clickHoldAnchorY = y;
+            handler.removeCallbacks(clickHoldRunnable);
+            handler.postDelayed(clickHoldRunnable, PadPrefs.clickHoldDelayMs(getContext()));
+        }
+    }
+
     /** 上游语义：到点立刻在光标处按下并保持；之后移动即原生拖拽，松手才抬起。 */
     private final Runnable holdRunnable = () -> {
         if (moved || draggingPad) return;
@@ -489,6 +555,8 @@ class PadView extends View {
                 padHoldPending = true;
                 edgeTouch = inEdge;
                 flickMoveStartTime = 0L;
+                cancelClickHold();
+                clickHoldFired = false;
                 leanTo(e.getX(), e.getY());
 
                 // 内圈手柄和外圈都可以长按挪板：按住约 2 秒、没有明显移动后，
@@ -515,6 +583,7 @@ class PadView extends View {
             case MotionEvent.ACTION_POINTER_DOWN:
                 multiFinger = true;
                 padHoldPending = false;
+                cancelClickHold();
                 handler.removeCallbacks(holdRunnable);
                 handler.removeCallbacks(padHoldRunnable);
                 return true;
@@ -534,6 +603,7 @@ class PadView extends View {
                 }
 
                 if (draggingPad) {
+                    cancelClickHold();
                     if (knobDx != 0f || knobDy != 0f) {
                         if (spring != null) spring.cancel();
                         knobDx = 0f; knobDy = 0f; invalidate();
@@ -544,6 +614,7 @@ class PadView extends View {
                 }
 
                 if (holdArmed) {
+                    cancelClickHold();
                     // 上游语义：按下已成立，光标照常跟手，服务端连续注入 MOVE。
                     if (listener != null) {
                         float speed = PadPrefs.cursorSpeedPct(getContext()) / 100f;
@@ -552,6 +623,7 @@ class PadView extends View {
                     return true;
                 }
                 if (edgeTouch) {
+                    cancelClickHold();
                     // 外圈只留「按住满解锁时间挪板」；明显移动时上面的 padHoldPending 已取消。
                     return true;
                 }
@@ -563,6 +635,7 @@ class PadView extends View {
                         handler.removeCallbacks(holdRunnable);
                         lastX = x; lastY = y;
                         if (listener != null) listener.onCursorShow();
+                        armClickHold(x, y);
                         return true;
                     }
                     // 防抖用「速度」而不是「位移累积」：位移累积会让慢速滑动变成
@@ -588,6 +661,7 @@ class PadView extends View {
                         float speed = PadPrefs.cursorSpeedPct(getContext()) / 100f;
                         if (listener != null) listener.onMove(mx * speed, my * speed, speedDp);
                     }
+                    armClickHold(x, y);
                 }
                 return true;
             }
@@ -601,6 +675,9 @@ class PadView extends View {
             case MotionEvent.ACTION_CANCEL: {
                 handler.removeCallbacks(holdRunnable);
                 handler.removeCallbacks(padHoldRunnable);
+                cancelClickHold();
+                boolean dwellClicked = clickHoldFired;
+                clickHoldFired = false;
                 boolean canceled = e.getActionMasked() == MotionEvent.ACTION_CANCEL;
                 boolean wasDragging = draggingPad, wasArmed = holdArmed;
                 boolean wasEdgeTouch = edgeTouch;
@@ -629,10 +706,10 @@ class PadView extends View {
                     // 外圈短按/滑出只取消挪板，不产生点击。
                 } else if (moved) {
                     float ddx = e.getX() - downX, ddy = e.getY() - downY;
-                    boolean flick = PadPrefs.quickSwipeEnabled(getContext())
+                    boolean flick = !dwellClicked && PadPrefs.quickSwipeEnabled(getContext())
                             && isFlick(ddx, ddy,
                             Math.max(1L, e.getEventTime() - downTime));
-                    if (!flick && listener != null) {
+                    if (!flick && !dwellClicked && listener != null) {
                         listener.onCursorShow();
                     }
                     if (flick) {
