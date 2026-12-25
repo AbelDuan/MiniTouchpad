@@ -1612,6 +1612,33 @@ public class PadAccessibilityService extends AccessibilityService {
     private static final float COLLAPSED_SCALE = 0.7071f;
     private static final int COLLAPSED_ALPHA = 35;
 
+    /**
+     * 在光标处单击。physical=true 是用户手点，会开启「点击后立即按住拖动」的短窗口；
+     * 移动后静止自动单击不开启该窗口，避免下一次轻点被当成按压而震动/双击失效。
+     */
+    private void performCursorClick(boolean physical) {
+        if (systemObstructed || boardHidden) return;
+        if (collapsed) {
+            // 闲置收起后，点一下小摇杆即展开唤回；不把这一下注入到下层应用。
+            if (physical) {
+                setCollapsed(false, true);
+                scheduleIdleHide();
+            }
+            return;
+        }
+        showCursor();
+        dispatchTap(cursorX, cursorY, 60);
+        if (physical) {
+            // 给「点击后立即按住拖动」留一个很短的衔接窗口。
+            lastTapAt = SystemClock.uptimeMillis();
+        } else {
+            lastTapAt = 0;
+        }
+        Logs.w(this, "svc", (physical ? "click at " : "dwell click at ")
+                + Math.round(cursorX) + "," + Math.round(cursorY));
+        scheduleIdleHide();
+    }
+
     private final PadView.Listener padListener = new PadView.Listener() {
         @Override public void onPadDragStart() {
             // 进入挪板态（任意位置按住解锁）
@@ -1632,7 +1659,7 @@ public class PadAccessibilityService extends AccessibilityService {
                     && !systemObstructed && !boardHidden;
             if (lastTapAt > 0) lastTapAt = 0;
             if (yes) Logs.w(PadAccessibilityService.this, "svc",
-                    "tap-drag immediate press at " + Math.round(cursorX) + ","
+                    "tap-drag pending at " + Math.round(cursorX) + ","
                             + Math.round(cursorY));
             return yes;
         }
@@ -1710,22 +1737,8 @@ public class PadAccessibilityService extends AccessibilityService {
             } else if (!flickMode) showCursor();
             scheduleIdleHide();
         }
-        @Override public void onClick() {
-            if (systemObstructed || boardHidden) return;
-            if (collapsed) {
-                // 闲置收起后，点一下小摇杆即展开唤回；不把这一下注入到下层应用。
-                setCollapsed(false, true);
-                scheduleIdleHide();
-                return;
-            }
-            showCursor();
-            dispatchTap(cursorX, cursorY, 60);
-            // 给「点击后立即按住拖动」留一个很短的衔接窗口。
-            lastTapAt = SystemClock.uptimeMillis();
-            Logs.w(PadAccessibilityService.this, "svc", "click at "
-                    + Math.round(cursorX) + "," + Math.round(cursorY));
-            scheduleIdleHide();
-        }
+        @Override public void onClick() { performCursorClick(true); }
+        @Override public void onDwellClick() { performCursorClick(false); }
         @Override public void onPressStart() {
             if (systemObstructed || boardHidden) return;
             pressSpeedFilteredDp = 0f;

@@ -41,7 +41,10 @@ class PadView extends View {
         /** PadView 被系统取走触摸时的取消；由服务决定是否交给原始触摸续拖。 */
         void onPressCancel();
         void onMove(float dx, float dy, float speedDp);
+        /** 物理点按（正常单击）。 */
         void onClick();
+        /** 移动后静止达到延迟的自动单击。 */
+        void onDwellClick();
         /**
          * 快速滑动。dx/dy 是已经吸附到 8 个方向（水平/垂直/对角）的单位向量，
          * speed 是松手时的速度（dp/s）。具体滑动距离和力度由服务端按设置注入。
@@ -142,6 +145,8 @@ class PadView extends View {
     private boolean clickHoldPending;
     private boolean clickHoldFired;
     private float clickHoldAnchorX, clickHoldAnchorY;
+    /** 点击后 500ms 内的下一指：先按普通点击观察，只有真正拖动才进入立即按压，避免双击被当成按压震动。 */
+    private boolean tapDragPending;
 
     PadView(Context c, int alphaPercent, int style) {
         super(c);
@@ -368,7 +373,7 @@ class PadView extends View {
         // 延迟单击优先于长按挪板，避免静止等待期间突然进入挪板态。
         padHoldPending = false;
         handler.removeCallbacks(padHoldRunnable);
-        if (listener != null) listener.onClick();
+        if (listener != null) listener.onDwellClick();
     }
 
     private void cancelClickHold() {
@@ -415,6 +420,7 @@ class PadView extends View {
     /** 上游语义：到点立刻在光标处按下并保持；之后移动即原生拖拽，松手才抬起。 */
     private final Runnable holdRunnable = () -> {
         if (moved || draggingPad) return;
+        tapDragPending = false;
         holdArmed = true;
         if (listener != null) listener.onPressStart();
     };
@@ -557,6 +563,7 @@ class PadView extends View {
                 flickMoveStartTime = 0L;
                 cancelClickHold();
                 clickHoldFired = false;
+                tapDragPending = false;
                 leanTo(e.getX(), e.getY());
 
                 // 内圈手柄和外圈都可以长按挪板：按住约 2 秒、没有明显移动后，
@@ -569,10 +576,13 @@ class PadView extends View {
                     return true;
                 }
 
-                // 刚点击完：下一指直接以按下状态开始，可立即拖动（鼠标点击后拖选）。
-                if (listener != null && listener.shouldImmediatePress()) {
-                    holdArmed = true;
-                    listener.onPressStart();
+                // 刚点击完：下一指先不立刻按压震动，等真正拖动或按住达到延时才进入
+                // 立即按压；纯快速第二下仍按正常点击处理，保证双击不变成按压。
+                tapDragPending = false;
+                boolean immediatePress = listener != null && listener.shouldImmediatePress();
+                if (immediatePress) {
+                    // 只有这一指真的拖动（超过 slop）才进入立即按压；纯轻点等抬手走普通点击。
+                    tapDragPending = true;
                     return true;
                 }
 
@@ -582,6 +592,7 @@ class PadView extends View {
             }
             case MotionEvent.ACTION_POINTER_DOWN:
                 multiFinger = true;
+                tapDragPending = false;
                 padHoldPending = false;
                 cancelClickHold();
                 handler.removeCallbacks(holdRunnable);
@@ -611,6 +622,17 @@ class PadView extends View {
                     if (listener != null)
                         listener.onPadDrag(e.getRawX()-dragBaseRawX, e.getRawY()-dragBaseRawY);
                     return true;
+                }
+
+                if (tapDragPending) {
+                    if (maxDisp <= slop) return true;
+                    tapDragPending = false;
+                    holdArmed = true;
+                    padHoldPending = false;
+                    handler.removeCallbacks(padHoldRunnable);
+                    handler.removeCallbacks(holdRunnable);
+                    if (listener != null) listener.onPressStart();
+                    // 继续走下面的 holdArmed 分支，把这一步移动交给按压拖动。
                 }
 
                 if (holdArmed) {
@@ -678,6 +700,7 @@ class PadView extends View {
                 cancelClickHold();
                 boolean dwellClicked = clickHoldFired;
                 clickHoldFired = false;
+                tapDragPending = false;
                 boolean canceled = e.getActionMasked() == MotionEvent.ACTION_CANCEL;
                 boolean wasDragging = draggingPad, wasArmed = holdArmed;
                 boolean wasEdgeTouch = edgeTouch;
