@@ -1435,7 +1435,7 @@ public class PadAccessibilityService extends AccessibilityService {
         handler.removeCallbacks(pollObstruction);
         if (!attached || screenOff || gestureActive) return;
         // 只有全屏/游戏判定需要轮询状态栏窗口；其余判据都有无障碍事件驱动
-        if (!PadPrefs.hideScene(this, 3) && !PadPrefs.hideScene(this, 4)) return;
+        if (!PadPrefs.hideInFullscreen(this)) return;
         handler.postDelayed(pollObstruction, POLL_MS);
     }
 
@@ -1510,11 +1510,14 @@ public class PadAccessibilityService extends AccessibilityService {
 
     private boolean shouldHide(List<AccessibilityWindowInfo> ws) {
         scanWindows(ws);
-        boolean forceShow = !foregroundPkg.isEmpty()
-                && PadPrefs.forceShowApps(this).contains(foregroundPkg);
-        // 全屏/游戏统一用「状态栏窗口消失或压成 0 高」判定
-        boolean fullscreenWanted = (PadPrefs.hideScene(this, 3) || PadPrefs.hideScene(this, 4))
-                && winFullscreen() && !forceShow;
+        String fg = foregroundPkg;
+        boolean blacklisted = !fg.isEmpty() && PadPrefs.hiddenApps(this).contains(fg);
+        // 黑名单优先于白名单：同一应用同时出现在两边时按隐藏处理。
+        boolean whitelisted = !fg.isEmpty() && PadPrefs.forceShowApps(this).contains(fg)
+                && !blacklisted;
+        // 视频/游戏等全屏统一用「状态栏窗口消失或压成 0 高」判定，不再分游戏规则。
+        boolean fullscreenWanted = PadPrefs.hideInFullscreen(this)
+                && winFullscreen() && !whitelisted;
         if (!fullscreenWanted) {
             fullscreenHideSince = 0;
             scheduleFullscreenHide(0);
@@ -1527,21 +1530,10 @@ public class PadAccessibilityService extends AccessibilityService {
 
         if (screenOff && PadPrefs.hideScene(this, 0)) return true;
         if (keyguardLocked() && PadPrefs.hideScene(this, 0)) return true;
-        // 现有「应用名单」的单独隐藏保持最高优先级；额外显示白名单不覆盖它。
-        if (PadPrefs.hideScene(this, 5)) {
-            java.util.Set<String> listed = PadPrefs.hiddenApps(this);
-            if (PadPrefs.appListWhitelist(this)) {
-                // 白名单：只显示名单内应用。桌面/系统界面/自己的设置页不参与判定。
-                if (!foregroundPkg.isEmpty()
-                        && !foregroundPkg.equals(getPackageName())
-                        && !"com.android.systemui".equals(foregroundPkg)
-                        && !listed.contains(foregroundPkg)) return true;
-            } else if (listed.contains(foregroundPkg)) {
-                return true;
-            }
-        }
-        // 额外显示白名单：跳过输入法/通知栏/全屏视频/游戏这些场景隐藏。
-        if (forceShow) return false;
+        // 黑名单：任何情况下都直接隐藏，无视全屏/输入法/通知栏及白名单。
+        if (blacklisted) return true;
+        // 白名单：即使当前处于全屏、输入法、通知栏等隐藏场景也继续显示。
+        if (whitelisted) return false;
         if (shadeOpen && PadPrefs.hideScene(this, 2)) return true;
         if (PadPrefs.hideScene(this, 1) && winIme) return true;
 
@@ -1560,9 +1552,12 @@ public class PadAccessibilityService extends AccessibilityService {
     }
 
     private String reasons() {
+        String fg = foregroundPkg;
+        boolean black = !fg.isEmpty() && PadPrefs.hiddenApps(this).contains(fg);
+        boolean white = !fg.isEmpty() && PadPrefs.forceShowApps(this).contains(fg);
         return "off=" + screenOff + " shade=" + shadeOpen + " ime=" + winIme
-                + " bar=" + winSystemBar + " fg=" + foregroundPkg
-                ;
+                + " bar=" + winSystemBar + " fg=" + fg
+                + " black=" + black + " white=" + white;
     }
 
     private boolean keyguardLocked() {

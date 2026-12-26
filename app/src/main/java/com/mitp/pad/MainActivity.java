@@ -625,22 +625,20 @@ public class MainActivity extends Activity {
                 v -> setScene(1, v)));
         c.addView(Ui.switchRow(this, "通知栏 / 控制中心", null, PadPrefs.hideScene(this, 2),
                 v -> setScene(2, v)));
-        c.addView(Ui.switchRow(this, "全屏视频", null, PadPrefs.hideScene(this, 3),
-                v -> setScene(3, v)));
-        c.addView(Ui.switchRow(this, "游戏全屏", null, PadPrefs.hideScene(this, 4),
-                v -> setScene(4, v)));
+        c.addView(Ui.switchRow(this, "全屏时隐藏",
+                "视频、游戏等任何全屏界面统一判定", PadPrefs.hideInFullscreen(this),
+                this::setFullscreenScene));
         c.addView(Ui.seekRow(this, "全屏隐藏延迟", "s", 0, 30,
                 PadPrefs.fullscreenHideDelaySec(this),
                 v -> PadPrefs.setFullscreenHideDelaySec(this, v)));
-        c.addView(Ui.note(this, "进入全屏视频或游戏全屏后，等待设定秒数再隐藏；默认 5 秒，0 秒为立即隐藏。"));
-        c.addView(Ui.clickRow(this, "应用名单（黑名单 / 白名单）",
-                "搜索 · 系统应用筛选 · 只列有界面应用", this::chooseHiddenApps));
-        c.addView(Ui.clickRow(this, "额外显示白名单",
-                "这些应用在全屏等隐藏场景下仍显示悬浮球",
+        c.addView(Ui.note(this, "进入任何全屏界面后，等待设定秒数再隐藏；默认 5 秒，0 秒为立即隐藏。"));
+        c.addView(Ui.clickRow(this, "黑名单（任何情况下隐藏）",
+                "名单内应用无视其它判定，直接隐藏", this::chooseHiddenApps));
+        c.addView(Ui.clickRow(this, "白名单（隐藏时仍显示）",
+                "名单内应用即使在全屏等隐藏场景也继续显示",
                 this::chooseForceShowApps));
-        c.addView(Ui.note(this, "额外显示白名单只覆盖场景隐藏（全屏视频/游戏、输入法、通知栏）；"
-                + "熄屏/锁屏和上面「应用名单」的单独隐藏仍然优先。"
-                + "例如把某个游戏或视频应用加入后，它即使处于全屏也会继续显示悬浮球。"));
+        c.addView(Ui.note(this, "黑名单优先级高于白名单，同一应用两边都选时按隐藏处理。"
+                + "白名单覆盖全屏、输入法、通知栏等自动隐藏；熄屏/锁屏仍然隐藏。"));
         root.addView(c);
     }
 
@@ -937,6 +935,15 @@ public class MainActivity extends Activity {
     private void setScene(int bit, boolean on) {
         int mask = PadPrefs.hideScenes(this);
         if (on) mask |= (1 << bit); else mask &= ~(1 << bit);
+        PadPrefs.setHideScenes(this, mask);
+        PadAccessibilityService.applyEnabled(this);
+    }
+
+    /** 全屏开关同时写旧版两个位（全屏视频 + 游戏全屏），保持配置兼容。 */
+    private void setFullscreenScene(boolean on) {
+        int mask = PadPrefs.hideScenes(this);
+        int bits = (1 << 3) | (1 << 4);
+        if (on) mask |= bits; else mask &= ~bits;
         PadPrefs.setHideScenes(this, mask);
         PadAccessibilityService.applyEnabled(this);
     }

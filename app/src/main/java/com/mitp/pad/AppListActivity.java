@@ -40,7 +40,7 @@ import java.util.Set;
  * 应用名单页。
  *
  * 只列“有启动 UI”的应用（launcher activity），不把纯服务/插件/系统后台组件混进来。
- * 支持搜索、系统应用显示开关、黑名单/白名单切换。
+ * 支持搜索、系统应用显示开关；黑名单与白名单是两个独立列表。
  */
 public class AppListActivity extends Activity {
 
@@ -57,19 +57,20 @@ public class AppListActivity extends Activity {
     private final Set<String> selected = new LinkedHashSet<>();
     private AppAdapter adapter;
     private EditText search;
-    private Switch swWhitelist;
     private Switch swSystem;
     private TextView tvCount;
     private TextView tvMode;
     private TextView tvEmpty;
     private ListView list;
     private boolean loaded;
-    private boolean forceShow;
+    /** true=白名单（隐藏场景下仍显示）；false=黑名单（任何情况下隐藏）。 */
+    private boolean whitelistMode;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        forceShow = "force_show".equals(getIntent() == null ? null : getIntent().getStringExtra("mode"));
-        selected.addAll(forceShow ? PadPrefs.forceShowApps(this) : PadPrefs.hiddenApps(this));
+        String mode = getIntent() == null ? null : getIntent().getStringExtra("mode");
+        whitelistMode = "force_show".equals(mode) || "whitelist".equals(mode);
+        selected.addAll(whitelistMode ? PadPrefs.forceShowApps(this) : PadPrefs.hiddenApps(this));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -97,7 +98,7 @@ public class AppListActivity extends Activity {
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.setPadding((int) dp(20), (int) dp(10), (int) dp(12), (int) dp(6));
         TextView title = new TextView(this);
-        title.setText(forceShow ? "额外显示白名单" : "应用名单");
+        title.setText(whitelistMode ? "白名单（隐藏时仍显示）" : "黑名单（任何情况下隐藏）");
         title.setTextSize(22);
         title.setTypeface(title.getTypeface(), Typeface.BOLD);
         title.setTextColor(Ui.TEXT);
@@ -121,19 +122,14 @@ public class AppListActivity extends Activity {
         card.setLayoutParams(clp);
         card.setPadding((int) dp(16), (int) dp(6), (int) dp(16), (int) dp(8));
 
-        if (!forceShow) {
-            swWhitelist = addSwitch(card, "白名单模式",
-                    "关=黑名单：名单内隐藏；开=白名单：只有名单内显示");
-            swWhitelist.setChecked(PadPrefs.appListWhitelist(this));
-        } else {
-            TextView note = new TextView(this);
-            note.setText("这些应用在全屏视频/游戏、输入法、通知栏等场景隐藏时仍显示悬浮球；"
-                    + "现有「应用名单」的单独隐藏仍然优先。");
-            note.setTextSize(12);
-            note.setTextColor(Ui.SUB);
-            note.setPadding(0, (int) dp(6), 0, (int) dp(6));
-            card.addView(note);
-        }
+        TextView note = new TextView(this);
+        note.setText(whitelistMode
+                ? "白名单：这些应用即使处于全屏、输入法、通知栏等隐藏状态，也继续显示悬浮球；黑名单优先。"
+                : "黑名单：这些应用任何情况下都直接隐藏，无视全屏、输入法、白名单等其它判定。");
+        note.setTextSize(12);
+        note.setTextColor(Ui.SUB);
+        note.setPadding(0, (int) dp(6), 0, (int) dp(6));
+        card.addView(note);
         swSystem = addSwitch(card, "显示系统应用",
                 "默认只列用户应用；打开后可按名称/包名筛选系统应用");
         tvMode = new TextView(this);
@@ -181,9 +177,6 @@ public class AppListActivity extends Activity {
         root.addView(tvEmpty);
         list.setEmptyView(tvEmpty);
 
-        if (swWhitelist != null) {
-            swWhitelist.setOnCheckedChangeListener((v, checked) -> refreshModeLabel());
-        }
         swSystem.setOnCheckedChangeListener((v, checked) -> refresh());
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b2, int c) { }
@@ -221,13 +214,9 @@ public class AppListActivity extends Activity {
     }
 
     private void refreshModeLabel() {
-        if (forceShow) {
-            tvMode.setText("当前：额外显示白名单（场景隐藏时仍显示）");
-            return;
-        }
-        tvMode.setText(swWhitelist.isChecked()
-                ? "当前：白名单（只显示名单内应用）"
-                : "当前：黑名单（隐藏名单内应用）");
+        tvMode.setText(whitelistMode
+                ? "当前：白名单（隐藏场景下强制显示）"
+                : "当前：黑名单（任何情况下强制隐藏）");
     }
 
     /**
@@ -308,18 +297,13 @@ public class AppListActivity extends Activity {
     }
 
     private void save() {
-        if (forceShow) {
+        if (whitelistMode) {
             PadPrefs.setForceShowApps(this, selected);
-            PadAccessibilityService.applyEnabled(this);
-            Toast.makeText(this, "额外显示白名单已保存 · " + selected.size() + " 个应用",
-                    Toast.LENGTH_SHORT).show();
-            finish();
-            return;
+        } else {
+            PadPrefs.setHiddenApps(this, selected);
         }
-        PadPrefs.setAppListWhitelist(this, swWhitelist.isChecked());
-        PadPrefs.setHiddenApps(this, selected);
         PadAccessibilityService.applyEnabled(this);
-        Toast.makeText(this, (swWhitelist.isChecked() ? "白名单" : "黑名单")
+        Toast.makeText(this, (whitelistMode ? "白名单" : "黑名单")
                 + "已保存 · " + selected.size() + " 个应用", Toast.LENGTH_SHORT).show();
         finish();
     }

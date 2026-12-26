@@ -22,8 +22,8 @@ public final class PadPrefs {
 
     private static final String FILE = "pad";
     private static SharedPreferences instance;
-    private static Set<String> hiddenCache;      // 自动隐藏应用名单
-    private static Set<String> forceShowCache;   // 场景隐藏时仍强制显示的应用
+    private static Set<String> hiddenCache;      // 黑名单：任何情况下强制隐藏的应用
+    private static Set<String> forceShowCache;   // 白名单：隐藏场景下仍强制显示的应用
 
     private PadPrefs() {}
 
@@ -558,16 +558,29 @@ public final class PadPrefs {
         put(c, "quick_swipe_at_end", v);
     }
 
-    // --------------------------------------------------------- 应用名单模式
+    // --------------------------------------------------------- 黑名单 / 白名单
     /**
-     * 应用名单默认是黑名单（名单里的应用隐藏）；打开后变为白名单
-     * （只有名单里的应用显示）。名单内容仍保存在 hiddenApps 里，兼容旧配置。
+     * 旧版「应用名单」只有一个名单 + 黑白模式开关：白名单模式（只有名单内显示）
+     * 现在统一迁移为「白名单（隐藏场景下仍显示）」，其余应用改走正常场景判定。
      */
-    public static boolean appListWhitelist(Context c) {
-        return sp(c).getBoolean("app_list_whitelist", false);
+    private static void migrateLegacyAppList(Context c) {
+        SharedPreferences s = sp(c);
+        if (!s.getBoolean("app_list_whitelist", false)) return;
+        Set<String> legacyWhite = parseSet(s.getString("hidden_apps", ""));
+        Set<String> white = parseSet(s.getString("force_show_apps", ""));
+        white.addAll(legacyWhite);
+        s.edit().putString("force_show_apps", join(white))
+                .remove("hidden_apps")
+                .putBoolean("app_list_whitelist", false)
+                .commit();
+        hiddenCache = null;
+        forceShowCache = null;
     }
-    public static void setAppListWhitelist(Context c, boolean v) {
-        put(c, "app_list_whitelist", v);
+
+    /** 兼容旧调用：迁移后不再有单独的名单模式开关。 */
+    public static boolean appListWhitelist(Context c) {
+        migrateLegacyAppList(c);
+        return false;
     }
 
     // -------------------------------------------------- 侧边手势控制的待处理请求
@@ -594,19 +607,25 @@ public final class PadPrefs {
     // ------------------------------------------------------- 界面分类自动隐藏
     /**
      * 位掩码，哪些场景自动隐藏触控板：
-     * bit0 锁屏  bit1 输入法  bit2 通知栏/控制中心  bit3 全屏视频  bit4 游戏  bit5 指定应用名单
-     * 位0锁屏、位1输入法、位2通知栏、位3全屏、位4游戏、位5应用名单。
-     * 3.2.2 默认 57：锁屏、全屏、游戏、应用名单开启；输入法与通知栏不隐藏。
+     * bit0 锁屏  bit1 输入法  bit2 通知栏/控制中心  bit3 全屏  bit4 旧游戏全屏（迁移用）  bit5 旧应用名单
+     * 位3/位4 按 OR 合并成一个全屏开关；黑名单/白名单始终生效，不受 bit5 控制。
+     * 默认 57：锁屏、全屏、旧游戏位、旧应用名单位开启；输入法与通知栏不隐藏。
      */
     public static int hideScenes(Context c) { return sp(c).getInt("hide_scenes", 57); }
     public static void setHideScenes(Context c, int mask) { put(c, "hide_scenes", mask); }
     public static boolean hideScene(Context c, int bit) { return (hideScenes(c) & (1 << bit)) != 0; }
 
-    public static boolean hideInFullscreen(Context c) { return hideScene(c, 3); }
-    public static boolean hideInGame(Context c) { return hideScene(c, 4); }
+    /** 全屏（视频、游戏等任何全屏界面）统一判定；旧版两个开关按 OR 合并。 */
+    public static boolean hideInFullscreen(Context c) {
+        return hideScene(c, 3) || hideScene(c, 4);
+    }
+    /** 兼容旧调用：游戏全屏已并入统一全屏判定。 */
+    public static boolean hideInGame(Context c) { return hideInFullscreen(c); }
 
     /** 自动隐藏应用名单（与热区黑名单相互独立）。 */
+    /** 黑名单：名单内应用任何情况下都直接隐藏，无视其它隐藏/显示判定。 */
     public static Set<String> hiddenApps(Context c) {
+        migrateLegacyAppList(c);
         if (hiddenCache != null) return hiddenCache;
         hiddenCache = parseSet(sp(c).getString("hidden_apps", ""));
         return hiddenCache;
@@ -617,10 +636,11 @@ public final class PadPrefs {
     }
 
     /**
-     * 额外显示白名单：这些应用即使处于全屏视频/游戏、输入法、通知栏等场景隐藏条件，
-     * 也继续显示悬浮球。屏幕关闭/锁屏与现有「应用名单」的单独隐藏仍然优先。
+     * 白名单：这些应用即使处于全屏（含视频/游戏）、输入法、通知栏等隐藏条件，
+     * 也继续显示悬浮球。黑名单优先于白名单；屏幕关闭/锁屏仍然隐藏。
      */
     public static Set<String> forceShowApps(Context c) {
+        migrateLegacyAppList(c);
         if (forceShowCache != null) return forceShowCache;
         forceShowCache = parseSet(sp(c).getString("force_show_apps", ""));
         return forceShowCache;
